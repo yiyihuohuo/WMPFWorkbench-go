@@ -897,3 +897,19 @@ wx-dump sidecar（登录/搜索/导出）所做的事**。登录态可望由 sid
 
 **结论**：本 session 把 Mac 启动从“未知黑盒”彻底变为“已定位、已去风险的多周工程”，并找到正确载体
 （官方 host SDK，非手写 ipcz）。离线+MCP+GUI+sidecar 现成可发。
+
+### 十一·补十三：Stage 2 成功——实调 SDK 拿到命名通道启动参数（2026-12-12）
+
+反汇确认：`0x54b8(handle, cfg)` 对 cfg `strlen`+拷贝 → **cfg 是 C 字符串**（通道名前缀）；
+`0xa254(handle, params)` 把 params 40 字节**原样拷进 handle**（不解引用）→ params 除 size 外填 0 安全。
+
+实调（fork 保护）：
+```
+prepare_named("5A4RE8SF68.com.tencent.xinWeChat", params{size=40,0…}) -> handle=0x1012…  非空
+named_channel_argument(handle) -> "--mojo-named-platform-channel-pipe=5A4RE8SF68.com.tencent.xinWeChat.mojo_sdk.<random>"
+child exit code=0（无崩溃）
+```
+**与真实 WeChatAppEx argv 格式完全一致。** 即我们已能正确驱动官方 host SDK 建立命名通道。
+
+**下一步（Stage 3）**：带该参数 spawn WeChatAppEx（配合 2026-12-10 抓到的其余 argv）→
+`mojo_sdk_host_connect_named(handle)` 完成连接 →（Stage 4）`mojo_sdk_host_launch` / `host_request_v2`。

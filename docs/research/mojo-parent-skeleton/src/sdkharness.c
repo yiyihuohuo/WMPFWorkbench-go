@@ -9,6 +9,8 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <unistd.h>
+#include <sys/wait.h>
 
 static const char *kSyms[] = {
     "mojo_sdk_runtime_connect",
@@ -50,5 +52,39 @@ int main(int argc, char **argv) {
     }
     fprintf(stderr, "[SDK] %zu symbols, %d missing\n",
             sizeof(kSyms)/sizeof(kSyms[0]), missing);
-    return missing ? 3 : 0;
+    if (missing) return 3;
+
+    // ---- Stage 2: actually call the host API (fork-guarded) ----
+    // prepare_named(const char* cfg_name, SizedParams* p) -> HostHandle*
+    //   cfg is a C string (strlen'd), p is a 40-byte size-versioned struct whose
+    //   bytes are copied verbatim into the handle (safe to zero except size).
+    // named_channel_argument(HostHandle*) -> const char*
+    typedef void* (*prepare_fn)(const char*, void*);
+    typedef const char* (*chanarg_fn)(void*);
+    typedef int (*isconn_fn)(void*);
+    prepare_fn prepare_named = (prepare_fn)dlsym(h, "mojo_sdk_host_prepare_named");
+    chanarg_fn chan_arg = (chanarg_fn)dlsym(h, "mojo_sdk_host_named_channel_argument");
+
+    const char *cfg = (argc >= 3) ? argv[2] : "5A4RE8SF68.com.tencent.xinWeChat";
+    fprintf(stderr, "[SDK] Stage 2: prepare_named(cfg=\"%s\") in child...\n", cfg);
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        struct { uint32_t size; uint8_t rest[36]; } params;
+        memset(&params, 0, sizeof params);
+        params.size = sizeof params; // 40
+        void *handle = prepare_named(cfg, &params);
+        fprintf(stderr, "[child] prepare_named -> handle=%p\n", handle);
+        if (handle) {
+            const char *arg = chan_arg(handle);
+            fprintf(stderr, "[child] named_channel_argument -> %s\n", arg ? arg : "(null)");
+        }
+        _exit(handle ? 0 : 42);
+    }
+    int st = 0; waitpid(pid, &st, 0);
+    if (WIFEXITED(st))
+        fprintf(stderr, "[SDK] child exited code=%d\n", WEXITSTATUS(st));
+    else if (WIFSIGNALED(st))
+        fprintf(stderr, "[SDK] child crashed signal=%d\n", WTERMSIG(st));
+    return 0;
 }
