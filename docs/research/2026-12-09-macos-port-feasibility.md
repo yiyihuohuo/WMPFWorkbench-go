@@ -496,3 +496,16 @@ bootstrap_look_up(name = 5A4RE8SF68.com.tencent.xinWeChat.MachPortRendezvousServ
 4. 在该 channel 上跑 mojo invitation(EDK)握手；
 5. 下发 applet 启动。
 传输层(1-3)对齐的是**公开的 Chromium 源码**，不再是黑盒私有协议——这是本关最大的降风险。
+
+### 十一·补：父端骨架跑通到协议边界，抓到 rendezvous 请求（2026-12-12）
+
+骨架源码见 `docs/research/mojo-parent-skeleton/`。已验证：
+- 父端以 `bootstrap_check_in` 注册 `…MachPortRendezvousServer.<自身pid>` **成功(kr=0)**；
+- `posix_spawn` 完整 bundle 的引擎后，子进程 `bootstrap_look_up` 该名 **成功(kr=0)**，
+  连上我方 server port；
+- 子进程随即发来 rendezvous 请求：`msgh_id=0x6D6A7636`，纯 header(24B)+ 回复端口，无 payload，
+  然后阻塞等回复(我方未实现回复 → 子进程存活到被我们 SIGKILL，status=0x9)。
+
+**关键更正**：服务名用的是**父进程 pid**（子进程以 `getppid()` 计算），无需挂起-取 pid-再注册。
+至此"把引擎拉起来并被它当作 rendezvous 服务端"这段**完全打通**；剩余为按 Chromium
+`mach_port_rendezvous.cc` 组装带 mojo 通道端口的回复 + mojo invitation 握手 + 下发 LaunchApplet。
