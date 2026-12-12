@@ -1149,3 +1149,21 @@ BufferHeader）→ 作为 complex 消息（body.descriptor_count=1 + port descri
 `kVersions`/param {offset,size} 描述）与 `ConnectFromBrokerToNonBroker` 反序列化路径，拿到精确字段表
 后再构造。对已解码的 NonBrokerToBroker（params 24B：字段 0/8/48 + 偏移指向 {ArrayHeader 16B, 1 elem}）
 做交叉校正。此为较大工作量的纯静态 RE，需多回合。
+
+### 十一·补二十五：共享内存写入探针——ipcz 握手是“全对才有信号”（2026-12-13）
+
+既然引擎 ipcz 校验静默，新增一个真实反馈通道：**保留 128KiB NodeLinkMemory 映射，发完应答后轮询
+它是否被引擎写入**（ipcz 建 NodeLink 后会往共享缓冲写 next_buffer_id/BlockAllocator/portal 数据）。
+
+两次尝试（params 48B 版、修正后 56B 版——StructHeader+broker_name+receiver_name+protocol_version+
+num_initial_portals+buffer索引+pad，DriverObjectData 数组 + SharedBuffer 32B state + mach 内存 entry 作
+complex port descriptor）：mach 发送均 `kr=0`（引擎不崩，channel_mac complex 帧正确），但**引擎始终不写
+共享内存** → 应答在"提取 buffer driver object / map"之前即被静默丢弃。
+
+**结论（方法论）**：buffer-write 探针可用，但引擎映射 buffer 发生在反序列化**末段**，故"部分正确"没有任何
+中间信号——是**全有全无**。盲猜 MemV2 布局不可行。要推进必须**反汇引擎(或 SDK)的 ipcz 节点消息反序列化/
+`kVersions` 元数据**，拿到 `ConnectFromBrokerToNonBroker` 的精确字段表（含 SharedBuffer 的
+`SerializedState` 精确布局、DriverObjectData/数组偏移基准），一次性构造正确。这是一段**专门的、较大工作量
+的静态 RE**（stripped 206MB 无符号），非本会话内可凭盲试完成；其后仍有加密 LaunchApplet + iLink 登录。
+
+**传输层已证明可行**（补二十一~二十二）；**ipcz NodeLink 握手是当前硬墙**，需专项静态 RE，不可臆造。

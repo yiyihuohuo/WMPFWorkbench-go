@@ -36,6 +36,9 @@ static const char *RZV_BUNDLE = "5A4RE8SF68.com.tencent.xinWeChat";
 // driver object (a shared-memory mach send right carried as a complex-message port
 // descriptor), and serialize the ipcz message. Observe the engine's behaviour
 // (advances / sends more / stays alive / spawns) to iterate the exact layout.
+static uint8_t *g_nodelink_mem = NULL;   // kept mapped so we can watch engine writes
+static size_t   g_nodelink_sz  = 0;
+
 static int send_broker_connect(mach_port_t send_port) {
     kern_return_t kr;
     // 1) 128KiB NodeLinkMemory primary buffer.
@@ -50,6 +53,7 @@ static int send_broker_connect(mach_port_t send_port) {
     memcpy(mem + 0, &next_buffer_id, 8);
     memcpy(mem + 8, &next_sublink_id, 8);
     // (BlockAllocator regions left zeroed for this first attempt.)
+    g_nodelink_mem = mem; g_nodelink_sz = (size_t)BUFSZ;
 
     // 2) Memory entry (send right) the engine can map.
     mach_port_t mem_entry = MACH_PORT_NULL;
@@ -63,51 +67,54 @@ static int send_broker_connect(mach_port_t send_port) {
     // 3) Serialize the ipcz Channel::Message.
     //   [IpczHeader 16][MessageHeader 24][params ...][ArrayHeader+DriverObjectData][BufferHeader 32]
     uint8_t cm[256]; memset(cm, 0, sizeof cm);
-    // params (ConnectFromBrokerToNonBroker): StructHeader{size,ver} + broker_name(16)
-    //   + receiver_name(16) + protocol_version(4) + num_initial_portals(4).
-    size_t P = 24;                       // params begin at cm+16(IpczHeader)+24(MsgHeader) = cm+40
-    size_t params_off = 16 + 24;
+    // ipcz offsets are relative to the MessageHeader start (= cm+16; the 16B IpczHeader
+    // is mojo's transport framing, not part of the ipcz message).
+    size_t MH = 16;                      // MessageHeader starts here (cm-relative)
+    size_t params_off = MH + 24;         // params struct right after the 24B MessageHeader
     uint8_t *p = cm + params_off;
-    uint32_t struct_size = 8 + 16 + 16 + 4 + 4;  // =48
-    memcpy(p + 0, &struct_size, 4);              // StructHeader.size
-    // version/padding @+4 = 0
+    // ConnectFromBrokerToNonBroker params (upstream v0):
+    //   StructHeader(8) + broker_name(16) + receiver_name(16) + protocol_version(4)
+    //   + num_initial_portals(4) + buffer(4 = driver-object index) + padding(4) = 56
+    uint32_t struct_size = 56;
+    memcpy(p + 0, &struct_size, 4);      // StructHeader.size ; version/pad @+4 = 0
     uint64_t broker_hi = 0x1111111111111111ULL, broker_lo = 0x2222222222222222ULL;
     uint64_t recv_hi   = 0x3333333333333333ULL, recv_lo   = 0x4444444444444444ULL;
     memcpy(p + 8,  &broker_hi, 8); memcpy(p + 16, &broker_lo, 8);
     memcpy(p + 24, &recv_hi, 8);   memcpy(p + 32, &recv_lo, 8);
-    uint32_t protocol_version = 8, num_initial_portals = 1;
+    uint32_t protocol_version = 8, num_initial_portals = 1, buffer_index = 0, pad0 = 0;
     memcpy(p + 40, &protocol_version, 4);
     memcpy(p + 44, &num_initial_portals, 4);
-    size_t after_params = params_off + struct_size;   // cm offset after the versioned struct
+    memcpy(p + 48, &buffer_index, 4);    // index into driver_object_data_array
+    memcpy(p + 52, &pad0, 4);
+    size_t after_params = params_off + struct_size;
 
-    // DriverObjectData array: ArrayHeader{num_bytes, num_elements=1} + one 8B entry.
+    // DriverObjectData array (pointed to by MessageHeader.driver_object_data_array):
+    //   ArrayHeader{num_bytes, num_elements=1} + one DriverObjectData(8B).
     size_t doda_arr_off = after_params;
-    uint32_t doda_num_bytes = 8 /*ArrayHeader*/ + 8 /*one entry*/;
-    uint32_t doda_num_elems = 1;
+    uint32_t doda_num_bytes = 8 + 8; uint32_t doda_num_elems = 1;
     memcpy(cm + doda_arr_off + 0, &doda_num_bytes, 4);
     memcpy(cm + doda_arr_off + 4, &doda_num_elems, 4);
     size_t doda_entry_off = doda_arr_off + 8;
-    // DriverObjectData{u32 driver_data_array; u16 first_driver_handle; u16 num_driver_handles}
-    size_t bufhdr_arr_off = doda_entry_off + 8;        // where the driver's data array lives
-    uint32_t driver_data_array = (uint32_t)(bufhdr_arr_off - 16); // offset from MessageHeader start
+    size_t bufhdr_arr_off = doda_entry_off + 8;
+    // DriverObjectData{u32 driver_data(offset from MsgHeader); u16 first_handle; u16 num_handles}
+    uint32_t driver_data_off = (uint32_t)(bufhdr_arr_off - MH);
     uint16_t first_handle = 0, num_handles_dod = 1;
-    memcpy(cm + doda_entry_off + 0, &driver_data_array, 4);
+    memcpy(cm + doda_entry_off + 0, &driver_data_off, 4);
     memcpy(cm + doda_entry_off + 4, &first_handle, 2);
     memcpy(cm + doda_entry_off + 6, &num_handles_dod, 2);
-    // driver object inline data: ArrayHeader{num_bytes=8+32,elems=32} + BufferHeader(32B).
+    // driver's serialized bytes: ArrayHeader{num_bytes=8+32, elems=32} + SharedBuffer state(32B).
     uint32_t bh_arr_bytes = 8 + 32; uint32_t bh_elems = 32;
     memcpy(cm + bufhdr_arr_off + 0, &bh_arr_bytes, 4);
     memcpy(cm + bufhdr_arr_off + 4, &bh_elems, 4);
     size_t bufhdr_off = bufhdr_arr_off + 8;
-    // BufferHeader (mojo ipcz_driver SharedBuffer): size + guid + mode. Minimal: size field.
-    uint32_t bh_size = 32; memcpy(cm + bufhdr_off + 0, &bh_size, 4);
-    uint32_t bh_bufbytes = (uint32_t)BUFSZ; memcpy(cm + bufhdr_off + 8, &bh_bufbytes, 4);
+    uint64_t bh_bufbytes = (uint64_t)BUFSZ; memcpy(cm + bufhdr_off + 0, &bh_bufbytes, 8);
+    uint32_t bh_access = 0; memcpy(cm + bufhdr_off + 24, &bh_access, 4);  // read-write
     size_t cm_end = bufhdr_off + 32;
 
     // MessageHeader @cm+16
-    uint8_t *mh = cm + 16;
+    uint8_t *mh = cm + MH;
     mh[0] = 24; mh[1] = 0; mh[2] = 0;                 // size, version, message_id=0
-    uint32_t doda = (uint32_t)(doda_arr_off - 16);    // offset (from MsgHeader) to DODarray
+    uint32_t doda = (uint32_t)(doda_arr_off - MH);    // offset (from MsgHeader) to DODarray
     memcpy(mh + 16, &doda, 4);
     // IpczHeader @cm+0
     uint16_t ih_size = 16, ih_nh = 1; uint32_t ih_nb = (uint32_t)cm_end;
@@ -378,6 +385,27 @@ int main(int argc, char **argv) {
         if (iter == 0) {
             fprintf(stderr, "[HOST] replying ConnectFromBrokerToNonBroker...\n");
             send_broker_connect(send_port);
+        }
+    }
+
+    // Watch the shared NodeLinkMemory for engine writes: if our reply parsed far
+    // enough for the engine to map the buffer driver object, ipcz will write into it.
+    if (g_nodelink_mem) {
+        for (int t = 0; t < 10; t++) {
+            unsigned long long acc = 0; int firstnz = -1;
+            for (size_t i = 16; i < g_nodelink_sz; i++) {
+                if (g_nodelink_mem[i]) { acc += g_nodelink_mem[i]; if (firstnz < 0) firstnz = (int)i; }
+            }
+            // also watch our header words (engine may bump next_buffer_id / sublink)
+            unsigned long long hdr0, hdr8;
+            memcpy(&hdr0, g_nodelink_mem + 0, 8); memcpy(&hdr8, g_nodelink_mem + 8, 8);
+            fprintf(stderr, "[HOST] buf-watch t=%d: nonzero_beyond16=%llu firstnz=%d hdr[0]=%llu hdr[8]=%llu\n",
+                    t, acc, firstnz, hdr0, hdr8);
+            if (acc != 0 || hdr0 != 1 || hdr8 != 12) {
+                fprintf(stderr, "[HOST] *** ENGINE WROTE TO NODELINKMEMORY - handshake advanced! ***\n");
+                break;
+            }
+            usleep(300000);
         }
     }
 
