@@ -106,16 +106,23 @@ int main(int argc, char **argv) {
     char enginePath[4096];
     snprintf(enginePath, sizeof enginePath, "%s/Contents/MacOS/WeChatAppEx", argv[1]);
     char tmpRoot[] = "/tmp/wmpf_root_XXXXXX"; mkdtemp(tmpRoot);
+    char rootArg[4096]; snprintf(rootArg, sizeof rootArg, "--wmpf_root_dir=%s", tmpRoot);
+    // Launch the engine as a genuine --type=utility NON-broker child so it connects
+    // to the SDK's named channel (broker) and the SDK replies ConnectFromBrokerToNonBroker,
+    // which mojocap.dylib captures.
     char *eargv[] = {
         enginePath,
         "--log-level=2", "--lang=en", "--product-id=1002",
         "--instance-index=0",
         "--bundle-id=5A4RE8SF68.com.tencent.xinWeChat",
+        rootArg,
+        "--disable-mojo-broker",
+        "--type=utility",
+        "--utility-sub-type=network.mojom.NetworkService",
+        "--service-sandbox-type=none",
         (char*)arg,            // --mojo-named-platform-channel-pipe=...
-        NULL, NULL,
+        NULL,
     };
-    char rootArg[4096]; snprintf(rootArg, sizeof rootArg, "--wmpf_root_dir=%s", tmpRoot);
-    eargv[6] = rootArg; eargv[7] = (char*)arg;
     pid_t epid = fork();
     if (epid == 0) {
         // Trace the engine's bootstrap activity: does it look up our named channel?

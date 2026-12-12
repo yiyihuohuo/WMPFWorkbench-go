@@ -1167,3 +1167,23 @@ complex port descriptor）：mach 发送均 `kr=0`（引擎不崩，channel_mac 
 的静态 RE**（stripped 206MB 无符号），非本会话内可凭盲试完成；其后仍有加密 LaunchApplet + iLink 登录。
 
 **传输层已证明可行**（补二十一~二十二）；**ipcz NodeLink 握手是当前硬墙**，需专项静态 RE，不可臆造。
+
+### 十一·补二十六：SDK 首次成功连接——引擎须作 --type 子进程（is_connected=1）（2026-12-13）
+
+把引擎作为**真正的 non-broker 子进程**启动（`--type=utility
+--utility-sub-type=network.mojom.NetworkService --service-sandbox-type=none
+--disable-mojo-broker` + SDK 的 `--mojo-named-platform-channel-pipe=...mojo_sdk.<n>`）后：
+- 子进程 `bootstrap_look_up(5A4RE8SF68.com.tencent.xinWeChat.mojo_sdk.<n>) -> kr=0`（连上我方命名通道）；
+- **`mojo_sdk_host_connect_named -> 0`，`mojo_sdk_host_is_connected -> 1`**（SDK 首次连接成功！）。
+
+此前 connect_named 失败/阻塞，是因为引擎**没带 `--type`** → 被 Chromium 当作 browser/main → 自建 broker、
+忽略命名通道。带 `--type` + `--disable-mojo-broker` 即以子进程身份连入。
+
+拦截器 `mojocap.dylib`（钩 `mach_msg`/`mach_msg_send`，仅自有进程）未捕获任何 `'MOJO'` mach 消息 →
+**命名通道走 POSIX socket（channel_posix），ipcz 字节在 socket 上**，不是 mach channel_mac。
+
+**重构认知**：`libmojo_sdk` 让**我方作为 broker 连接引擎的子进程**（与真实拓扑一致：根引擎是子进程们的
+broker，子进程经 `mojo_sdk.<n>` 命名管道 + `--type` + `--disable-mojo-broker` 连入）。即 host_* API =
+“作为 broker 托管/连接一个引擎进程”。**下一步**：在这条 is_connected=1 的活连接上调 `host_request_v2`
+发 WMPF 请求，确认请求/响应机制与 JSON；并探明哪种 `--type`/`--wmpf-render-type`/`--wmpf-appid` 的子进程
+能承载并渲染小程序（真实的小程序是 `WeApp --type=renderer --wmpf-render-type=1 --wmpf-appid=...`）。
