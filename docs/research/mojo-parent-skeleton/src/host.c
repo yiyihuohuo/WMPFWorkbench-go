@@ -150,10 +150,12 @@ int main(int argc, char **argv) {
     kr = mach_msg(&hs, MACH_SEND_MSG, sizeof hs, 0, MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
     fprintf(stderr, "[HOST] send handshake 'mjhs' -> kr=%d (to child recv port, reply via 0x%x)\n", kr, parent_recv);
 
-    // We are the inviter/broker: send ACCEPT_INVITEE first.
-    // channel_mac inline: [mach hdr][u64 len = Channel::Message num_bytes][Channel::Message].
-    // Channel::Message = [Header16][NodeHeader8][AcceptInviteeData40].
-    {
+    // NOTE: ACCEPT_INVITEE send disabled until we identify the engine's protocol
+    // (legacy node vs ipcz) from its first message. Earlier send was malformed
+    // (missing the 4-byte mach_msg_body_t descriptor_count before the u64 length),
+    // which the engine reads as descriptor_count!=0 with COMPLEX clear -> malformed
+    // -> channel closed. Observe cleanly first.
+    if (0) {
         uint8_t cm[16 + 8 + 40]; memset(cm, 0, sizeof cm);
         uint32_t num_bytes = sizeof cm;            // 64
         // Channel::Message::Header
@@ -198,11 +200,37 @@ int main(int argc, char **argv) {
         if (kr != KERN_SUCCESS) { fprintf(stderr, "\n"); break; }
         mach_msg_size_t n = m.hdr.msgh_size > sizeof(mach_msg_header_t)
             ? m.hdr.msgh_size - sizeof(mach_msg_header_t) : 0;
-        fprintf(stderr, " msgh_id=0x%x(%c%c%c%c) size=%u complex=%d\n       hex:",
+        int complex = (m.hdr.msgh_bits & MACH_MSGH_BITS_COMPLEX) ? 1 : 0;
+        fprintf(stderr, " msgh_id=0x%x(%c%c%c%c) size=%u complex=%d body_bytes=%u\n",
                 m.hdr.msgh_id,
                 (m.hdr.msgh_id>>24)&0xff,(m.hdr.msgh_id>>16)&0xff,(m.hdr.msgh_id>>8)&0xff,m.hdr.msgh_id&0xff,
-                m.hdr.msgh_size, (m.hdr.msgh_bits & MACH_MSGH_BITS_COMPLEX) ? 1 : 0);
+                m.hdr.msgh_size, complex, n);
         uint8_t *raw = (uint8_t *)(&m.hdr + 1);
+        // Inline channel_mac body: [u32 desc_count][u64 len][Channel::Message].
+        if (!complex && n >= 12) {
+            uint32_t desc_count; memcpy(&desc_count, raw + 0, 4);
+            uint64_t dlen;        memcpy(&dlen, raw + 4, 8);
+            uint8_t *cm = raw + 12;
+            fprintf(stderr, "       [frame] desc_count=%u data_num_bytes=%llu\n",
+                    desc_count, (unsigned long long)dlen);
+            if (dlen >= 16 && 12 + dlen <= n) {
+                // Channel::Message::Header
+                uint32_t cm_num_bytes; memcpy(&cm_num_bytes, cm + 0, 4);
+                uint16_t cm_nhb, cm_mt, cm_nh;
+                memcpy(&cm_nhb, cm + 4, 2); memcpy(&cm_mt, cm + 6, 2); memcpy(&cm_nh, cm + 8, 2);
+                fprintf(stderr, "       [Channel::Header] num_bytes=%u num_header_bytes=%u message_type=%u num_handles=%u\n",
+                        cm_num_bytes, cm_nhb, cm_mt, cm_nh);
+                if (cm_nhb >= 16 && cm_nhb <= dlen) {
+                    uint8_t *pl = cm + cm_nhb; // mojo payload
+                    uint32_t node_type; memcpy(&node_type, pl + 0, 4);
+                    fprintf(stderr, "       [payload@+%u] first u32 (node type?)=%u; payload hex:", cm_nhb, node_type);
+                    unsigned pn = (unsigned)(dlen - cm_nhb);
+                    for (unsigned i = 0; i < pn && i < 96; i++) fprintf(stderr, " %02x", pl[i]);
+                    fprintf(stderr, "\n");
+                }
+            }
+        }
+        fprintf(stderr, "       rawbody:");
         for (unsigned i = 0; i < n && i < 128; i++) fprintf(stderr, " %02x", raw[i]);
         fprintf(stderr, "\n");
     }

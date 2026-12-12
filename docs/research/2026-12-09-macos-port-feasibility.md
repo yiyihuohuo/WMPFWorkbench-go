@@ -576,3 +576,30 @@ NodeName = 两个 u64(v1,v2)，裸 memcpy，小端。
 (b) 据此补齐 node-channel/ports/introduction 协议并回正确应答，建立 primary pipe；
 (c) 再到 WMPF mojom 下发 LaunchApplet；(d) f27 门。这几层是 mojo EDK 核心协议重实现，
 属多日~多周工作。**传输层与通道握手已完全打通**，阻点转为纯协议对齐。
+
+### 十一·补五：关键修正——引擎用 ipcz 而非 legacy node/ports（2026-12-12）
+
+修正了两处 channel_mac 组帧（权威来自 M144 `channel_mac.cc` `SendMessageLocked`/`OnMachMessageReceived`）：
+inline mach body 实际布局是 **`[u32 desc_count][u64 data_num_bytes][Channel::Message]`**
+（我此前漏了开头 4 字节 desc_count）。两个 bug：
+- 发：ACCEPT_INVITEE 漏写 desc_count=0 → 引擎把 u64 长度低 4 字节读成 descriptor_count≠0、
+  而 COMPLEX 位为 0 → 判 malformed → 关通道。（这是引擎收到后沉默的真因。）
+- 收：payload 起点在 body+12，不是 body+0。
+
+修正后正确解出：`desc_count=0, data_num_bytes=80`。但那 80 字节**不符合 legacy
+`Channel::Message::Header`**（解出 num_header_bytes=80、num_handles=54288 等垃圾）。
+
+**结论：WeChatAppEx(Chromium M144) 的 mojo 走 ipcz（MojoIpcz，M120+ 默认），不是 legacy
+node/ports。** 之前的 ACCEPT_INVITEE / node_channel 路线用错了协议层。角色也吻合：ipcz 中
+**非 broker 方（子进程）主动先发连接消息**，正是观察到的“握手后立刻发一条 80B”。
+
+引擎首条消息（Channel::Message 80B，位于 body+12）原始字节：
+`10 00 00 00  50 00 00 00  <rnd4>  01 00 00 00  18 00 01 00  00*16  18 00 00 00 00 00 00 00
+ 00 00 00 00  08 00 00 00  30 00 00 00 00 00 00 00  10 00 00 00  01 00 00 00  00..`
+疑为 ipcz `ConnectFromNonBrokerToBroker`（含 protocol_version / num_initial_portals /
+driver object 引用等）。
+
+**下一步（协议重定向到 ipcz）**：取 `third_party/ipcz` 的 MessageHeader 与
+node connect 消息（ConnectFromBrokerToNonBroker / ConnectFromNonBrokerToBroker）定义，
+解析此 80B、回正确的 broker→non-broker 连接消息，建立 ipcz NodeLink 与初始 portal，
+再到 WMPF mojom。ipcz 是独立且庞大的 IPC 协议，工作量不亚于 node/ports。
