@@ -1003,3 +1003,24 @@ host_launch 的 cfg 语义；观察引擎是否经 SDK 的 rendezvous 连上（m
 2. 或 broker 进程需处于正确 bootstrap 命名空间 / 具备 check-in 该名的权限。
 3. 若 SDK 的 rendezvous 注册走不通，可回退：自行用 host.c 注册
    `com.tencent.flue.WeChatAppEx.MachPortRendezvousServer.<pid>` 服务 + 由 SDK 完成 ipcz(MemV2) 握手。
+
+### 十一·补十八：精确诊断——rendezvous 命名不匹配，host_launch 需要正确 params（2026-12-12）
+
+把 machprobe 注入 broker 自身，看到两边名字：
+- broker(SDK) 注册：`org.chromium.Chromium.`**`XPlayer`**`MachPortRendezvousServer.<pid>`（kr=0）
+- 引擎查找：`com.tencent.flue.WeChatAppEx.MachPortRendezvousServer.<pid>` → 1102
+
+给 broker 套 CFBundleIdentifier=`com.tencent.flue.WeChatAppEx` 的最小 .app 后**仍注册
+`org.chromium.Chromium.XPlayer...`** → SDK 的 rendezvous server 名是**硬编码**的，与引擎默认命名
+（`<engine bundle id>.MachPortRendezvousServer`）两套不同，靠 bundle id 调不拢。
+
+**根因链**：`host_launch` 失败返回 NULL（内部 0x5120 报失败）→ 没把正确的 rendezvous 配置/命令行
+flags 传给引擎 → 引擎用自身默认命名 → 与 broker 注册名不匹配 → 永远连不上 → 0x5120 判失败。
+而 0x5120 失败的直接原因：**传入的 params 为全零**。params(40B) 经 0xa254 原样拷进 handle+0x8..0x2f，
+极可能是一组**指针字段**（引擎 argv/额外参数、wmpf_root、rendezvous 名/XPlayer 开关等）；零值使
+launch 任务构造出不完整命令行，引擎既未被告知用 SDK 的 XPlayer rendezvous 方案，也缺 WMPF 运行参数。
+
+**精确下一步**：反汇 `0x5120` 及其投递的 launch 任务，看它从 `handle+0x8..0x2f`（即 params）
+读取哪些指针/字段 → 还原 `LaunchParams` 结构 → 用真实值（引擎路径已由 cfg 提供；params 补 argv/
+wmpf 配置/rendezvous 方案）填充 → host_launch 应成功、引擎经 SDK 的 XPlayer rendezvous 连上。
+进度：已从黑盒推进到“host_launch 能自 spawn 引擎，仅差一个正确填充的 params 结构即可对齐 rendezvous”。
