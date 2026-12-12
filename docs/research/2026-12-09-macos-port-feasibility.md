@@ -1024,3 +1024,30 @@ launch 任务构造出不完整命令行，引擎既未被告知用 SDK 的 XPla
 读取哪些指针/字段 → 还原 `LaunchParams` 结构 → 用真实值（引擎路径已由 cfg 提供；params 补 argv/
 wmpf 配置/rendezvous 方案）填充 → host_launch 应成功、引擎经 SDK 的 XPlayer rendezvous 连上。
 进度：已从黑盒推进到“host_launch 能自 spawn 引擎，仅差一个正确填充的 params 结构即可对齐 rendezvous”。
+
+### 十一·补十九：决定性反转——引擎是 Electron 且能独立运行；rendezvous 用标准名（2026-12-13）
+
+反汇 436MB 真引擎（`Contents/Resources/.../WeChatAppEx Framework`，非 1.9MB shim）：
+- 引擎是 **Electron 应用**（strings 含完整 Electron renderer/worker init webpack bundle、`electron_common_*`、
+  `browser-service-name "MachPortRendezvousServer"`）。
+- rendezvous 用 **标准** `%s.MachPortRendezvousServer.%d`，前缀 = BaseBundleID = `.app` 的
+  `CFBundleIdentifier` = **`com.tencent.flue.WeChatAppEx`**。**无 `XPlayer`**（SDK 才有 XPlayer）。
+- 引擎用 `mojo-platform-channel-handle`（根进程通道 flag）。
+
+**纠正两件事**：
+1. host.c 的 rendezvous 模型本就对（注册标准 MachPortRendezvousServer + 建 mojo primary channel +
+   `--mojo-platform-channel-handle`），**只是前缀用错**（曾用 `5A4RE8SF68.com.tencent.xinWeChat`，
+   应是引擎自身 bundle id `com.tencent.flue.WeChatAppEx`）。
+2. libmojo_sdk 的 `XPlayerMachPortRendezvousServer` + `mojo_sdk.<n>` 命名通道是**另一套 WMPF 控制层**，
+   不是桥接 Electron browser 进程的通道；故 host_launch 那条 rendezvous 与引擎不匹配属正常。
+
+**引擎独立运行验证**：直接跑 `WeChatAppEx.app/Contents/MacOS/WeChatAppEx --log-level=0 --lang=en
+--wmpf_root_dir=<tmp>`，**存活 6s+ 未退出/未崩**。stmeta loader 成功加载 WeChatAppEx Framework /
+MultiMediaDyn / ilink2 / owl / ilink_wrapper / libffmpeg；ProtobufLite 双载、allocator、crashpad
+均为已知良性告警（因 scratchpad 副本与 /Applications/WeChat.app 共存）。引擎并 `check_in` 了自身的
+`com.tencent.flue.WeChatAppEx.MachPortRendezvousServer.<自身pid>`——**能充当自己的 broker**。
+
+**意义**：拉起小程序不必手搓 ipcz/rendezvous——引擎作为 Electron app 可独立启动。缺口收敛为：
+(1) 让引擎以 WMPF engine 身份接受 host 的控制通道（或我方连其自注册的 `mojo_sdk.<n>`）；
+(2) 经 host_request_v2(LaunchApplet JSON) 下发启动；(3) 注入 iLink 登录态（ilink2.framework 在列）。
+**下一步**：查引擎是否有“直接拉起 applet / 指定 appid”的命令行/env 入口，优先走最短路径。
