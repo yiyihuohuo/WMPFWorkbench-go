@@ -11,6 +11,8 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <sys/wait.h>
+#include <signal.h>
+static void alrm(int x){(void)x; fprintf(stderr,"[SDK] connect_named ALARM (blocked >12s)\n"); _exit(99);}
 
 static const char *kSyms[] = {
     "mojo_sdk_runtime_connect",
@@ -55,36 +57,56 @@ int main(int argc, char **argv) {
     if (missing) return 3;
 
     // ---- Stage 2: actually call the host API (fork-guarded) ----
-    // prepare_named(const char* cfg_name, SizedParams* p) -> HostHandle*
-    //   cfg is a C string (strlen'd), p is a 40-byte size-versioned struct whose
-    //   bytes are copied verbatim into the handle (safe to zero except size).
-    // named_channel_argument(HostHandle*) -> const char*
     typedef void* (*prepare_fn)(const char*, void*);
     typedef const char* (*chanarg_fn)(void*);
     typedef int (*isconn_fn)(void*);
+    typedef int (*connect_fn)(void*);
     prepare_fn prepare_named = (prepare_fn)dlsym(h, "mojo_sdk_host_prepare_named");
     chanarg_fn chan_arg = (chanarg_fn)dlsym(h, "mojo_sdk_host_named_channel_argument");
+    isconn_fn is_connected = (isconn_fn)dlsym(h, "mojo_sdk_host_is_connected");
+    connect_fn connect_named = (connect_fn)dlsym(h, "mojo_sdk_host_connect_named");
 
     const char *cfg = (argc >= 3) ? argv[2] : "5A4RE8SF68.com.tencent.xinWeChat";
-    fprintf(stderr, "[SDK] Stage 2: prepare_named(cfg=\"%s\") in child...\n", cfg);
+    struct { uint32_t size; uint8_t rest[36]; } params;
+    memset(&params, 0, sizeof params);
+    params.size = sizeof params;
+    void *handle = prepare_named(cfg, &params);
+    fprintf(stderr, "[SDK] prepare_named -> handle=%p\n", handle);
+    if (!handle) return 4;
+    const char *arg = chan_arg(handle);
+    fprintf(stderr, "[SDK] channel arg: %s\n", arg ? arg : "(null)");
+    fprintf(stderr, "[SDK] is_connected (pre-spawn) = %d\n", is_connected(handle));
 
-    pid_t pid = fork();
-    if (pid == 0) {
-        struct { uint32_t size; uint8_t rest[36]; } params;
-        memset(&params, 0, sizeof params);
-        params.size = sizeof params; // 40
-        void *handle = prepare_named(cfg, &params);
-        fprintf(stderr, "[child] prepare_named -> handle=%p\n", handle);
-        if (handle) {
-            const char *arg = chan_arg(handle);
-            fprintf(stderr, "[child] named_channel_argument -> %s\n", arg ? arg : "(null)");
-        }
-        _exit(handle ? 0 : 42);
-    }
-    int st = 0; waitpid(pid, &st, 0);
-    if (WIFEXITED(st))
-        fprintf(stderr, "[SDK] child exited code=%d\n", WEXITSTATUS(st));
-    else if (WIFSIGNALED(st))
-        fprintf(stderr, "[SDK] child crashed signal=%d\n", WTERMSIG(st));
+    // Spawn the engine with the named-pipe arg + minimal root args (the engine
+    // booted stand-alone earlier with the full re-signed bundle).
+    char enginePath[4096];
+    snprintf(enginePath, sizeof enginePath, "%s/Contents/MacOS/WeChatAppEx", argv[1]);
+    char tmpRoot[] = "/tmp/wmpf_root_XXXXXX"; mkdtemp(tmpRoot);
+    char *eargv[] = {
+        enginePath,
+        "--log-level=2", "--lang=en", "--product-id=1002",
+        "--instance-index=0",
+        "--bundle-id=5A4RE8SF68.com.tencent.xinWeChat",
+        (char*)arg,            // --mojo-named-platform-channel-pipe=...
+        NULL, NULL,
+    };
+    char rootArg[4096]; snprintf(rootArg, sizeof rootArg, "--wmpf_root_dir=%s", tmpRoot);
+    eargv[6] = rootArg; eargv[7] = (char*)arg;
+    extern char **environ;
+    pid_t epid = fork();
+    if (epid == 0) { execv(enginePath, eargv); _exit(127); }
+    fprintf(stderr, "[SDK] spawned engine pid=%d with named pipe\n", epid);
+
+    // connect_named, bounded by an alarm so a blocking call is visible.
+    signal(SIGALRM, alrm);
+    alarm(12);
+    fprintf(stderr, "[SDK] calling connect_named...\n");
+    int rc = connect_named(handle);
+    alarm(0);
+    fprintf(stderr, "[SDK] connect_named -> %d; is_connected=%d\n", rc, is_connected(handle));
+    sleep(1);
+    fprintf(stderr, "[SDK] is_connected (post) = %d\n", is_connected(handle));
+    kill(epid, SIGKILL); int st; waitpid(epid, &st, 0);
+    fprintf(stderr, "[SDK] engine reaped status=0x%x\n", st);
     return 0;
 }

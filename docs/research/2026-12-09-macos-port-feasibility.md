@@ -913,3 +913,27 @@ child exit code=0（无崩溃）
 
 **下一步（Stage 3）**：带该参数 spawn WeChatAppEx（配合 2026-12-10 抓到的其余 argv）→
 `mojo_sdk_host_connect_named(handle)` 完成连接 →（Stage 4）`mojo_sdk_host_launch` / `host_request_v2`。
+
+### 十一·补十四：Stage 3 — SDK 驱动 spawn 引擎 + connect_named（2026-12-12）
+
+harness 扩展为：`prepare_named` → `named_channel_argument` → `fork`+`execv` 引擎
+（argv：--log-level/--lang/--product-id/--instance-index/--bundle-id + 临时 --wmpf_root_dir +
+该 `--mojo-named-platform-channel-pipe=…`）→ `connect_named`（alarm(12) 限时）→ `is_connected`。
+
+观察：
+- prepare/channel-arg/spawn 全部成功；引擎加载 st 缓存 bundle、启动。
+- `connect_named -> 4`（**即时返回、未阻塞、SDK 未崩溃** → API 行为正常，4=连接/握手失败类错误）；
+  is_connected 始终 0；引擎 `exit(0)` 自行退出。
+- 引擎内出现 **`Trying to load the allocator multiple times. *not* supported`** +
+  ProtobufLite 等类在 **scratchpad 副本与 `/Applications/WeChat.app` 两处重复加载**的 objc 警告，
+  以及 `failed to attach inherited crashpad handler port`。引擎二进制全为 @executable_path 相对路径、
+  libmojo_sdk 不引用 /Applications → 双重加载疑与“真实 WeChat 正在运行、同 bundle-id/bootstrap
+  命名空间”或插件按绝对路径加载有关，属环境卫生问题（对引擎致命）。
+
+**待修（下一步调试，均属集成细节非协议黑盒）**：
+1. 单一干净引擎镜像：确保 spawn 的引擎只加载一份 framework（排查 /Applications 重复加载源；
+   可在无真实 WeChat 运行、或用隔离 bundle-id/数据目录的条件下测）。
+2. connect 顺序：确认 bootstrap 命名服务的 check-in 时机——可能需在 spawn 前先 connect_named
+   注册（或后台线程调用），使引擎查名时服务已就绪。
+3. 补齐引擎存活所需最小 argv/env（crashpad、seatbelt 等）。
+修通后 connect_named 应返回成功、is_connected=1，再进 Stage 4（host_launch / host_request_v2）。
