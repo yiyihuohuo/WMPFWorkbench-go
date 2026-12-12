@@ -782,3 +782,40 @@ ConnectFromBrokerToNonBroker 会 offset 错位被引擎拒收。
 MessageHeader 读写与 Connect 处理，拿到引擎真实结构；或抓多条字段已知的样本三角定位。
 此后才能发 ConnectFromBrokerToNonBroker 建 NodeLink，再 WMPF mojom，再 f27。
 传输/通道/IpczHeader/首消息识别均已确证；纯源码推进到此为止。
+
+### 十一·补九：转折——引擎自带 host 端 C ABI SDK（libmojo_sdk.dylib），无需手写 ipcz（2026-12-12）
+
+在引擎 bundle 的 `Contents/Frameworks/` 下发现 **`libmojo_sdk.dylib`(2.7MB)**，它导出一套
+**干净的 C ABI host/broker API**（`nm -gU`，未 mangling）：
+
+```
+_mojo_sdk_host_prepare_named          // 准备命名通道（broker 侧）
+_mojo_sdk_host_named_channel_argument // 取传给子进程的 --mojo-named-platform-channel-pipe=... 参数
+_mojo_sdk_host_connect_named          // 连接到已 spawn 的引擎
+_mojo_sdk_host_launch                 // ★ 启动（applet）
+_mojo_sdk_host_request / _request_v2  // 下发请求（WMPF 操作）
+_mojo_sdk_host_is_connected / _shutdown
+_mojo_sdk_runtime_connect / _send_event(_v2) / _is_connected / _shutdown
+_mojo_sdk_platform_handle_init / _close / _release
+_mojo_sdk_received_message_take_handle / _free
+_mojo_sdk_general_reply_free / _v2_free
+```
+
+- 库体为 **Rust cxx-bridge**（其余导出全是 `cxxbridge1$rust_vec$...`）；含 mojo/ipcz 实现
+  （字符串：`mach_port_rendezvous.cc`、`ipcz_driver/transport.cc`、`mojo/public/cpp/system/invitation.cc`）。
+- 关键：字符串 **`MojoIpczMemV2`** —— 引擎启用 ipcz **mem_v2**，这解释了补八里观察到的与上游
+  默认布局 ~4 字节的差异（mem_v2 改了 ID 生成/布局）。
+- 这套 C API 与真实 argv 吻合：子进程参数 `--mojo-named-platform-channel-pipe=<team>.com.tencent.xinWeChat.mojo_sdk.<n>`
+  正是 `prepare_named`/`named_channel_argument` 产出的命名通道。
+- `libappextld.dylib` 仅导出 `AppExtMain` / `EarlyLoadIpcGetLaunchProviderV1` / `EarlyLoadIpcSetBrowserSinkV1`。
+
+**重大结论：不必手工重实现 ipcz。** 正确架构 = `dlopen("libmojo_sdk.dylib")` 后按序调用：
+`runtime_connect` → `host_prepare_named` → `host_named_channel_argument`（拿参数）→ 带该参数
+spawn 引擎 → `host_connect_named` → `host_launch`（启动 applet）→ `host_request_v2`（WMPF 操作）。
+手写 host.c 骨架（rendezvous/channel_mac/ipcz 解码）已完成其历史使命（验证了链路、确认了
+mem_v2），可作为理解材料保留。
+
+**下一步**：反汇编这些 `mojo_sdk_host_*` 函数，恢复其 C 签名（参数个数/类型、返回/回调约定），
+写一个 dlopen 它的 Go/C harness，跑通 prepare_named → spawn → connect → launch。
+之后仍有 WMPF 请求语义（host_request_v2 的消息体）与 f27，但**协议层不再需要手写**，
+可行性大幅提升。仓库现无该 API 绑定（Windows 版走 hostruntime 另一套编排）。
