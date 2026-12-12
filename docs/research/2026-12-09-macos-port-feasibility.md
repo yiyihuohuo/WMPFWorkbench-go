@@ -635,3 +635,42 @@ ipcz node 消息 id 表：0=ConnectFromBrokerToNonBroker, 1=ConnectFromNonBroker
 以及一个 **shared-memory driver object（link memory buffer）作为 `buffer` 字段**。这意味着要
 实现 ipcz 的 driver object 序列化 + 初始 link-memory 共享缓冲（mac 上为 mach 内存端口）+
 初始 portal。这是 ipcz 协议的实质重实现，多日~多周。传输/通道/首消息解码均已打通。
+
+### 十一·补七：ipcz 封帧/结构/缓冲初始化 全部定稿（2026-12-12）
+
+构造 `ConnectFromBrokerToNonBroker` 所需的权威格式已集齐（M144 源码）：
+
+**Channel 层（mojo/core/channel.cc `IpczMessage`）**：ipcz 消息 = `IpczHeader` + ipcz bytes，
+无第二层头。macOS 上 `SupportsMultipleNotifiers()`=false → 不写 experimental_v3，那 4 个“随机”
+字节是未初始化的 v2 时间戳/填充，接收方忽略，broker 可填 0。
+- `IpczHeader`：`size`(u32,=16=sizeof(IpczHeader)) @0；`num_bytes`(u32,含头) @4；`num_handles`(u16)；
+  v2.creation_timeticks_us 等（mac 忽略）。接收校验 `size>=kMinIpczHeaderSize` 且 `num_bytes>=size`。
+  payload（ipcz MessageHeader 起点）在 offset = sizeof(IpczHeader)=16。
+  → 之前观察到 cm[0]=16、cm[4]=80 完全吻合（80=16头+64 ipcz）。
+- handles 不写进 buffer，仅计入 `num_handles`；复杂 mach 封装（端口描述符）在 channel_mac.cc 决定（待取）。
+
+**ipcz 线结构（third_party/ipcz/src/ipcz/message.h，#pragma pack(1)）**：
+- `MessageHeader`(=MessageHeaderV0, sizeof=24)：size u8@0, version u8@1, message_id u8@2,
+  reserved0[5]@3, node_sequence_number(SequenceNumber=u64)@8, driver_object_data_array u32@16,
+  reserved1 u32@20。
+- `StructHeader`{u32 size; u32 padding}(8)；`ArrayHeader`{u32 num_bytes; u32 num_elements}(8)；
+  `DriverObjectData`{u32 driver_data_array; u16 first_driver_handle; u16 num_driver_handles}(8)；
+  `DriverObjectArrayData`{u32 first_object_index; u32 num_objects}；kInvalidDriverObjectIndex=0xffffffff。
+- 消息序布局：[MessageHeader 24][params: StructHeader+V0+V1][params 内数组]
+  [DriverObjectData 数组 @header.driver_object_data_array][各 object 的 payload 数组]。
+  `buffer` 字段存 driver object 索引（0）；handle 单独随 Transmit 传。
+
+**NodeLinkMemory 主缓冲（node_link_memory.cc，128KiB）初始化**：清零后仅
+`next_buffer_id=1`@0、`next_sublink_id=12`@8（kMaxInitialPortals=12），再对 6 个 BlockAllocator 区
+各调 `InitializeRegion()`。
+- `BlockAllocator::InitializeRegion()`：memset 0 全区 + 只改最后一块头
+  `free_block_at(last).SetNextFreeBlock(0)`。BlockHeader{u16 version; i16 next}(4)，
+  next 为相对（absolute-index-1），零区即每块指向后继；末块 next=-(L+1) 解析为 0=链尾哨兵；
+  block0 永不分配、为链头。→ 复刻 = 清零 + 末块头写 {0, -(num_blocks)}（num_blocks=region/block_size）。
+- driver object（shared_buffer.cc）：`BufferHeader`(32)：size=32@0, buffer_size=131072@4,
+  mode=kUnsafe=2@8, padding@12, guid_low@16, guid_high@24；mac 上序列化带 1 个 mach send right。
+
+**仍需（下次先取）**：`channel_mac.cc` 的 `WriteNextIpczMessage`/复杂消息——ipcz handle→
+mach 端口描述符 + 是否带 mac 扩展头；`block_allocator.h` 的 `last_block_index()`/BlockHeader；
+各 BlockAllocator 区的 block_size 与 num_blocks（由 PrimaryBuffer 各 mem_for_* 数组尺寸推出）。
+集齐后即可实现并发送 ConnectFromBrokerToNonBroker（complex mach 消息，1 端口描述符=128KiB 共享内存）。
