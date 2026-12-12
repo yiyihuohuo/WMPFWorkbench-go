@@ -1071,3 +1071,23 @@ serde_json_lenient JSON 封装这些 wmpf 消息；**拉起小程序 = 发 `Appl
 host_request_v2 发 AppletAgentRuntimeLaunch(LaunchConfig JSON) → 注入 iLink 登录态（ilink2.framework）。
 **下一步**：还原 `AppletAgentRuntimeLaunchConfig` / `LaunchConfig` 的字段（appid/path/scene/登录），
 组出最小 launch JSON；并确定 host↔engine 控制通道的接通方式（engine 自注册名 vs host 传入名）。
+
+### 十一·补二十一：传输层端到端打通——rendezvous 名 = --bundle-id；引擎发来首条 ipcz 消息（2026-12-13）
+
+**关键纠正**：引擎的 MachPortRendezvous server 名前缀 = **`--bundle-id` 参数值**，不是 .app 的
+CFBundleIdentifier。带 `--bundle-id=5A4RE8SF68.com.tencent.xinWeChat` 时引擎查
+`5A4RE8SF68.com.tencent.xinWeChat.MachPortRendezvousServer.<ppid>`。（Stage 4 的 SDK 之所以默认
+`com.tencent.flue.WeChatAppEx`，是因为 host_launch 零 params、没传 --bundle-id。）host.c 原来的
+`5A4RE8SF68.com.tencent.xinWeChat` 本就对；名字必须与 --bundle-id 一致。
+
+修正后 host.c 跑通**整条传输层**（machprobe 验证）：
+- 引擎 `bootstrap_look_up(5A4RE8SF68.com.tencent.xinWeChat.MachPortRendezvousServer.<hostpid>) -> kr=0`（找到！）
+- host 收到 `'mrzv'`(0x6d727a76) 请求 → 回 `MRZV` 应答（带 mojo port descriptor，key=3，总 52B）
+- host 发 `'mjhs'` channel_mac 握手
+- host **收到引擎首条 `MOJO`(0x4d4f4a4f) 消息：size=116、complex=0、body=92B**（= IpczHeader + ipcz
+  ConnectFromNonBrokerToBroker）
+- 引擎随后等 broker 的 ipcz 应答（host.c 尚未发）→ 超时。
+
+**意义**：rendezvous + channel_mac 传输层已完全工作，引擎在用 ipcz 与我方通信。缺口精确收敛为
+**ipcz 握手**：解析这 92B 的 `ConnectFromNonBrokerToBroker`，回 `ConnectFromBrokerToNonBroker`
+（含 NodeLinkMemory 128KiB 共享缓冲 + 初始 portals），之后即可在 ipcz 之上跑 wmpf mojo（LaunchApplet）。

@@ -19,6 +19,13 @@ extern char **environ;
 
 // bootstrap_register (deprecated) is declared by <servers/bootstrap.h>.
 static const char *TEAM_BUNDLE = "5A4RE8SF68.com.tencent.xinWeChat";
+// The engine's MachPortRendezvous server name prefix = the value of its --bundle-id
+// argument (NOT the .app CFBundleIdentifier). Confirmed by tracing: with
+// --bundle-id=5A4RE8SF68.com.tencent.xinWeChat the engine looks up
+// 5A4RE8SF68.com.tencent.xinWeChat.MachPortRendezvousServer.<ppid>. So the rendezvous
+// name must match --bundle-id. (The SDK path defaulted to com.tencent.flue.WeChatAppEx
+// only because it spawned the engine WITHOUT a --bundle-id arg.)
+static const char *RZV_BUNDLE = "5A4RE8SF68.com.tencent.xinWeChat";
 
 int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "usage: %s <WeChatAppEx exe> <wmpf_root_dir>\n", argv[0]); return 2; }
@@ -61,7 +68,7 @@ int main(int argc, char **argv) {
     //    server up by its PARENT's pid (getppid()), not its own, so we register
     //    under our own pid and may register before spawning.
     char name[256];
-    snprintf(name, sizeof name, "%s.MachPortRendezvousServer.%d", TEAM_BUNDLE, getpid());
+    snprintf(name, sizeof name, "%s.MachPortRendezvousServer.%d", RZV_BUNDLE, getpid());
     fprintf(stderr, "[HOST] host pid=%d; registering bootstrap name: %s\n", getpid(), name);
     kr = bootstrap_check_in(bootstrap_port, name, &server_port);
     fprintf(stderr, "[HOST] bootstrap_check_in -> kr=%d (%s)\n", kr,
