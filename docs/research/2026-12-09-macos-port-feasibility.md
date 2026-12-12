@@ -819,3 +819,32 @@ mem_v2），可作为理解材料保留。
 写一个 dlopen 它的 Go/C harness，跑通 prepare_named → spawn → connect → launch。
 之后仍有 WMPF 请求语义（host_request_v2 的消息体）与 f27，但**协议层不再需要手写**，
 可行性大幅提升。仓库现无该 API 绑定（Windows 版走 hostruntime 另一套编排）。
+
+### 十一·补十：libmojo_sdk C ABI 签名反汇编（size-versioned 结构，可复刻）（2026-12-12）
+
+`libmojo_sdk.dylib` 为 universal（x86_64+arm64）。反汇编 arm64 slice 恢复签名（入口参数校验）：
+
+- `const char* mojo_sdk_host_named_channel_argument(HostHandle* h)`：单参；h==NULL→NULL；
+  从 h 结构内 +0x158/+0x160（据 +0x16f 标志位）取通道参数 C 串。
+- `int mojo_sdk_host_connect_named(HostHandle* h)`：单参；h==NULL→返回 1（错误）；读 h+0xf8。
+- `? mojo_sdk_host_prepare_named(cfg* x0, Sized* x1)`：x0 首字节须非 0；**x1 首字段 uint32 size 须 ≥0x20(32)**
+  （版本化输入结构）。
+- `? mojo_sdk_host_launch(HostHandle* x0, LaunchParams* x1)`：同 prepare_named 模式，x1 size≥32。
+- `? mojo_sdk_runtime_connect(int w0, void* x1, Sized* x2)`：w0≥1、x1≠NULL、x2 size≥32；
+  疑似 (count/argc, argv, config)。
+- `void mojo_sdk_host_request_v2(HostHandle* x0, Request* x1, Reply* x2/*out*/)`：
+  x1 为 {uint32 size≥0x38(56); uint32 kind==2; …}；x2 为输出 reply，函数先清零并写
+  状态=4、(version,size) tag `0x2_00000038`（version2|size56）。
+
+**ABI 模式**：输入/输出均为 `{uint32 size; uint32 version|kind; …}` 的 size-versioned 结构 →
+稳定、向后兼容、**可在 Go/C 侧定义同构结构直接调用**。
+
+**落地计划（新主线，取代手写 ipcz）**：
+1. `dlopen` libmojo_sdk.dylib，`dlsym` 这些 `mojo_sdk_*`。
+2. 继续反汇编补齐：各 Sized 结构的字段（prepare_named 的 cfg、launch 的 LaunchParams、
+   runtime_connect 的 config、request_v2 的 Request/Reply 全字段）、HostHandle 结构关键偏移
+   （+0xf8、+0x158/+0x160/+0x16f）、host_request 的 JSON 载荷 schema（库内含 serde_json_lenient）。
+3. 写 harness：runtime_connect/prepare_named → named_channel_argument（拿 --mojo-named-platform-channel-pipe）
+   → host_launch（SDK 内部走 base/process/launch_mac.cc LaunchProcess 直接 spawn 引擎）→
+   host_connect_named → host_request_v2（JSON WMPF 操作，如 LaunchApplet）。
+4. 剩 f27 门与具体 WMPF 请求语义；但**协议层交给官方 SDK，不再手写 ipcz/mojom**，可行性高。
