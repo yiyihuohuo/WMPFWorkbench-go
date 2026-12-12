@@ -982,3 +982,24 @@ SDK 字符串含 **`base/process/launch_mac.cc` / `LaunchProcess` / `%s.XPlayerM
 **下一步**：按 `runtime_connect → host_launch` 序列调用；补 runtime_connect 的 (w0,x1,config) 与
 host_launch 的 cfg 语义；观察引擎是否经 SDK 的 rendezvous 连上（machprobe 应看到引擎 look_up
 `XPlayerMachPortRendezvousServer`）。
+
+### 十一·补十七：Stage 4 突破——host_launch 自 spawn 引擎，引擎 rendezvous 回连 broker（2026-12-12）
+
+`host_launch(cfg=引擎绝对路径, params{size=40,0…})`：
+- **确实 spawn 了引擎**（子进程 pid=11156，ppid=我们 11115；machprobe 注入经环境继承确认）。
+- 引擎随即 `bootstrap_look_up(name=`**`com.tencent.flue.WeChatAppEx.MachPortRendezvousServer.<broker_pid=11115>`**`) -> kr=1102`（BOOTSTRAP_UNKNOWN_SERVICE，未注册）。
+- `host_launch` 返回 **NULL**。反汇 host_launch 尾部：`bl 0x5120`(spawn)返回 bool，bit0=成功→返回 handle；
+  bit0=失败→`0x5274` 清理 + `0x97ec/0x7a714` **销毁 handle** → 返回 NULL。本次 0x5120 报失败→NULL。
+
+**解读（离可用启动最近的一步）**：host_launch 内部用 LaunchProcess 自 spawn 引擎，引擎按
+**标准 rendezvous** 回连 broker，查 `com.tencent.flue.WeChatAppEx.MachPortRendezvousServer.<broker_pid>`
+（前缀 `com.tencent.flue.WeChatAppEx`，非 bundle-id）。当前失败 = **broker 未注册/未服务该 rendezvous**
+（我们进程里该 bootstrap 名不存在 → 引擎 1102 → 握手不成 → 0x5120 失败 → handle 销毁）。
+
+**这正是本 session 开头 host.c 已实现的能力**（注册 MachPortRendezvousServer + 应答 MRZV）。缺口收敛为：
+让 host_launch 内部的 rendezvous 注册成功。可能原因与下一步：
+1. params 需要真实字段（rendezvous 前缀/wmpf 配置/数据目录等指针），零 params 导致注册步骤失败；
+   反汇 `0x5120` 看它从 handle/params 读哪些字段、为何返回失败。
+2. 或 broker 进程需处于正确 bootstrap 命名空间 / 具备 check-in 该名的权限。
+3. 若 SDK 的 rendezvous 注册走不通，可回退：自行用 host.c 注册
+   `com.tencent.flue.WeChatAppEx.MachPortRendezvousServer.<pid>` 服务 + 由 SDK 完成 ipcz(MemV2) 握手。

@@ -66,6 +66,30 @@ int main(int argc, char **argv) {
     isconn_fn is_connected = (isconn_fn)dlsym(h, "mojo_sdk_host_is_connected");
     connect_fn connect_named = (connect_fn)dlsym(h, "mojo_sdk_host_connect_named");
 
+    // ---- Stage 4: host_launch (self-spawning rendezvous launcher) ----
+    typedef void* (*launch_fn)(const char*, void*);
+    launch_fn host_launch = (launch_fn)dlsym(h, "mojo_sdk_host_launch");
+    char enginePath0[4096];
+    snprintf(enginePath0, sizeof enginePath0, "%s/Contents/MacOS/WeChatAppEx", argv[1]);
+    // Let any SDK-spawned child inherit the bootstrap tracer.
+    setenv("DYLD_INSERT_LIBRARIES",
+           "/private/tmp/claude-501/s/326424324263/scratchpad/mojo-parent/machprobe.dylib", 1);
+    if (getenv("USE_LAUNCH")) {
+        struct { uint32_t size; uint8_t rest[36]; } lp; memset(&lp,0,sizeof lp); lp.size=sizeof lp;
+        const char *lcfg = (argc >= 3) ? argv[2] : enginePath0;
+        fprintf(stderr, "[SDK] Stage4: host_launch(cfg=\"%s\")...\n", lcfg);
+        void *lh = host_launch(lcfg, &lp);
+        fprintf(stderr, "[SDK] host_launch -> handle=%p\n", lh);
+        for (int i = 0; i < 20 && lh; i++) {
+            int ic = is_connected(lh);
+            fprintf(stderr, "[SDK] t=%ds is_connected=%d\n", i/2, ic);
+            if (ic) break;
+            usleep(500000);
+        }
+        sleep(1);
+        return 0;
+    }
+
     const char *cfg = (argc >= 3) ? argv[2] : "5A4RE8SF68.com.tencent.xinWeChat";
     struct { uint32_t size; uint8_t rest[36]; } params;
     memset(&params, 0, sizeof params);
