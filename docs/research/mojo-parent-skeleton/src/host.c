@@ -79,28 +79,76 @@ int main(int argc, char **argv) {
     fprintf(stderr, "[HOST] resuming child\n");
     kill(pid, SIGCONT);
 
+    // Receive the rendezvous request (header-only + audit trailer).
     struct {
         mach_msg_header_t hdr;
-        mach_msg_body_t body;
-        uint8_t payload[4096];
-    } msg;
-    memset(&msg, 0, sizeof msg);
-    kr = mach_msg(&msg.hdr, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof msg,
-                  server_port, 5000 /*ms*/, MACH_PORT_NULL);
-    fprintf(stderr, "[HOST] mach_msg recv -> kr=%d\n", kr);
+        mach_msg_audit_trailer_t trailer;
+    } req;
+    memset(&req, 0, sizeof req);
+    kr = mach_msg(&req.hdr, MACH_RCV_MSG | MACH_RCV_TIMEOUT |
+                  MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0) |
+                  MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT),
+                  0, sizeof req, server_port, 5000, MACH_PORT_NULL);
+    fprintf(stderr, "[HOST] recv request -> kr=%d msgh_id=0x%x reply_port=0x%x\n",
+            kr, req.hdr.msgh_id, req.hdr.msgh_remote_port);
+    if (kr != KERN_SUCCESS) { kill(pid, SIGKILL); return 1; }
+
+    mach_port_t reply_port = req.hdr.msgh_remote_port;
+
+    // Create the mojo PlatformChannel port: host keeps the receive right, the
+    // child gets a send right under rendezvous key N (= the value we passed as
+    // --mojo-platform-channel-handle). On mac that handle number IS the key.
+    const uint32_t MOJO_KEY = 3;
+    mach_port_t mojo_port = MACH_PORT_NULL;
+    mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &mojo_port);
+    fprintf(stderr, "[HOST] mojo_port (recv right) = 0x%x, key=%u\n", mojo_port, MOJO_KEY);
+
+    // Build the MRZV reply: base(header+body) + 1 descriptor + 1 uint32 key +
+    // uint64 additional_data_length(0), 4-byte aligned. Layout is packed per
+    // Chromium CalculateResponseSize, so compose by hand.
+    const uint32_t N = 1;
+    size_t off_desc = sizeof(mach_msg_base_t);
+    size_t off_keys = off_desc + N * sizeof(mach_msg_port_descriptor_t);
+    size_t off_len  = off_keys + N * sizeof(uint32_t);
+    size_t total    = (off_len + sizeof(uint64_t) + 3) & ~((size_t)3);
+    uint8_t *buf = calloc(1, total);
+    mach_msg_base_t *base = (mach_msg_base_t *)buf;
+    base->header.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND_ONCE, 0) | MACH_MSGH_BITS_COMPLEX;
+    base->header.msgh_size = (mach_msg_size_t)total;
+    base->header.msgh_remote_port = reply_port;
+    base->header.msgh_local_port = MACH_PORT_NULL;
+    base->header.msgh_id = 0x4D525A56; // 'MRZV'
+    base->body.msgh_descriptor_count = N;
+    mach_msg_port_descriptor_t *d = (mach_msg_port_descriptor_t *)(buf + off_desc);
+    d[0].name = mojo_port;
+    d[0].disposition = MACH_MSG_TYPE_MAKE_SEND; // child gets a send right
+    d[0].type = MACH_MSG_PORT_DESCRIPTOR;
+    uint32_t *keys = (uint32_t *)(buf + off_keys);
+    keys[0] = MOJO_KEY;
+    uint64_t data_len = 0;
+    memcpy(buf + off_len, &data_len, sizeof data_len); // native endian
+
+    kr = mach_msg(&base->header, MACH_SEND_MSG, (mach_msg_size_t)total, 0,
+                  MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+    fprintf(stderr, "[HOST] send MRZV reply -> kr=%d (total=%zu)\n", kr, total);
+
+    // Now watch whether the child advances to the mojo channel: try to receive a
+    // bootstrap message on mojo_port.
+    struct { mach_msg_header_t hdr; uint8_t payload[8192]; } m;
+    memset(&m, 0, sizeof m);
+    kr = mach_msg(&m.hdr, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof m,
+                  mojo_port, 6000, MACH_PORT_NULL);
+    fprintf(stderr, "[HOST] mojo_port recv -> kr=%d", kr);
     if (kr == KERN_SUCCESS) {
-        fprintf(stderr, "[HOST] REQUEST: msgh_id=%d bits=0x%x size=%u local=0x%x remote=0x%x\n",
-                msg.hdr.msgh_id, msg.hdr.msgh_bits, msg.hdr.msgh_size,
-                msg.hdr.msgh_local_port, msg.hdr.msgh_remote_port);
-        mach_msg_size_t n = msg.hdr.msgh_size > sizeof(mach_msg_header_t)
-            ? msg.hdr.msgh_size - sizeof(mach_msg_header_t) : 0;
-        fprintf(stderr, "[HOST] body+payload bytes=%u complex=%d\n", n,
-                (msg.hdr.msgh_bits & MACH_MSGH_BITS_COMPLEX) ? 1 : 0);
-        uint8_t *raw = (uint8_t *)&msg.body;
-        fprintf(stderr, "[HOST] hexdump:");
-        for (unsigned i = 0; i < n && i < 64; i++) fprintf(stderr, " %02x", raw[i]);
-        fprintf(stderr, "\n");
+        mach_msg_size_t n = m.hdr.msgh_size > sizeof(mach_msg_header_t)
+            ? m.hdr.msgh_size - sizeof(mach_msg_header_t) : 0;
+        fprintf(stderr, " msgh_id=0x%x size=%u complex=%d bytes=%u\n       hex:",
+                m.hdr.msgh_id, m.hdr.msgh_size,
+                (m.hdr.msgh_bits & MACH_MSGH_BITS_COMPLEX) ? 1 : 0, n);
+        uint8_t *raw = (uint8_t *)(&m.hdr + 1);
+        for (unsigned i = 0; i < n && i < 96; i++) fprintf(stderr, " %02x", raw[i]);
     }
+    fprintf(stderr, "\n");
 
     kill(pid, SIGKILL);
     int st; waitpid(pid, &st, 0);

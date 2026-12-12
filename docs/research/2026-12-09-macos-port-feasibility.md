@@ -509,3 +509,22 @@ bootstrap_look_up(name = 5A4RE8SF68.com.tencent.xinWeChat.MachPortRendezvousServ
 **关键更正**：服务名用的是**父进程 pid**（子进程以 `getppid()` 计算），无需挂起-取 pid-再注册。
 至此"把引擎拉起来并被它当作 rendezvous 服务端"这段**完全打通**；剩余为按 Chromium
 `mach_port_rendezvous.cc` 组装带 mojo 通道端口的回复 + mojo invitation 握手 + 下发 LaunchApplet。
+
+### 十一·补二：rendezvous 回复成功，引擎进入 mojo bootstrap（2026-12-12）
+
+对照 Chromium 144.0.7559.236 的 `base/apple/mach_port_rendezvous.{cc,h}` 实现了回复：
+- 确认请求 id `'mrzv'`=0x6D727A76 **与抓到的一致**（实锤 stock Chromium M144）；回复 id `'MRZV'`=0x4D525A56。
+- **macOS 上 `--mojo-platform-channel-handle=<N>` 的 N 就是 rendezvous key**：父端把 mojo 通道端口
+  注册在 key=N 下，子进程用 N 取端口。N 由父端决定（骨架用 3）。
+- 回复布局（无 info-plist 变体）：`mach_msg_base_t`(header `MRZV`+`MOVE_SEND_ONCE`+`COMPLEX`，
+  body.descriptor_count=N) + N×`mach_msg_port_descriptor_t` + N×`uint32 key` + `uint64 额外数据长度(0)`，
+  4 字节对齐。手工 pack。
+
+**结果（里程碑）**：发出回复后子进程**接受并推进到 mojo 初始化**——随即
+`bootstrap_check_in` 注册自己的 `…mojo_sdk.<n>` 通道与自己的
+`…MachPortRendezvousServer.<child_pid>`（供其 renderer 子进程）。即引擎收下了我们经 key=3 交付的
+mojo 通道端口，进入 mojo bootstrap。子进程保持存活（被我们 SIGKILL，status=0x9）。
+
+**下一步**：按 mojo `OutgoingInvitation::Send`/`channel_mac` 由父端（inviter）先发 invitation。
+端口方向需按 mojo channel_mac 调整（子进程 endpoint 应为 receive right，父端持 send right 先发）。
+这是 mojo EDK 协议对齐，属多日工作，但传输层已完全连通。
