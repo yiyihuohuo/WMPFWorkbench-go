@@ -863,3 +863,37 @@ prepare_named 入口细节：`mojo_sdk_host_prepare_named(x0, Sized* x1)` 中 x0
 **下一步（Stage 2）**：反汇 prepare_named/0x4f28 补出 handle 创建与参数语义 → 调
 prepare_named 取 named_channel_argument → spawn 引擎 → connect_named → host_launch。
 用子进程/信号保护迭代（错误参数可能崩，但可快速逼近正确调用约定）。
+
+### 十一·补十二：战略综合——Windows COM 宿主 vs Mac C ABI；启动真正需要什么（2026-12-12）
+
+读 `hostcpp/main.cpp`（Windows WMPF 独立宿主，1457 行）后对 Mac 全局重新定位：
+
+**Windows 架构**（非 Go 重写）：Go `hostruntime/manager.go` spawn C++ 宿主
+`hostcpp/wmpfhost_integrated.exe`，该 exe 加载微信 `host/wmpf_host_export.dll`，经
+**COM 式接口**（IBC=InitBrowsingCore、QI=QueryInterface、64 槽 vtable handler）+ **二进制 patch**
+（+0x92/jne）+ 直接 call 内部地址（如 mod+0x1635C0）驱动，流程：
+`加载 DLL → 伪造线程环境 → IBC(this, _, runtime_root, handler) → QI → handler → 登录 → LaunchApplet`。
+官方 LaunchAppletV4 第 5 参=事件回调；参数含 `game_type`。启动三件套：
+- **登录 buffer**（`yyb_login_buffer_live.txt`）：iLink/应用宝登录态序列化。
+- **launch config 二进制**（`yyb_launch_config_run9.bin`）：描述待启 applet。
+- runtime 目录（IBC arg3）+ handler。
+Windows 侧是多周编号实验（E8/E18/E27/E46/E57…）得来的深度 RE。
+
+**Mac 架构（本研究确立）**：对应物是 `libmojo_sdk.dylib`，但 ABI 不同——**扁平 C API**
+（`mojo_sdk_host_prepare_named/connect_named/launch/request_v2`、`runtime_*`），size-versioned 结构，
+`host_request` 走 JSON（serde_json_lenient）。即 Mac 不需 COM/vtable/patch，直接 dlopen 调 C 函数，
+更干净。`mojo_sdk_host_launch(handle, LaunchParams)` 对应 LaunchApplet，内部自带
+LaunchProcess spawn 引擎。
+
+**关键协同**：Windows 的“登录 buffer”来自 iLink/应用宝登录——**正是 Mac 上已跑通的
+wx-dump sidecar（登录/搜索/导出）所做的事**。登录态可望由 sidecar 提供，省去 Mac 重做登录链。
+
+**到“能跑起小程序”仍需（多阶段，每阶段是子工程）**：
+1. 补齐 libmojo_sdk C ABI：prepare_named 的 cfg(首字节非空串=通道名?)+LaunchParams 字段、
+   runtime_connect 的 config、host_request_v2 的 Request/Reply 与 **JSON schema**、HostHandle 偏移。
+2. launch config 载荷格式（Mac 版等价于 yyb_launch_config_*.bin；可能即 host_request JSON）。
+3. 登录态注入（接 sidecar 的 iLink 登录 → mojo_sdk runtime/host 的登录事件）。
+4. f27 门与具体 WMPF 方法语义。
+
+**结论**：本 session 把 Mac 启动从“未知黑盒”彻底变为“已定位、已去风险的多周工程”，并找到正确载体
+（官方 host SDK，非手写 ipcz）。离线+MCP+GUI+sidecar 现成可发。
