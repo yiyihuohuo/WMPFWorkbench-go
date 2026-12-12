@@ -1051,3 +1051,23 @@ MultiMediaDyn / ilink2 / owl / ilink_wrapper / libffmpeg；ProtobufLite 双载�
 (1) 让引擎以 WMPF engine 身份接受 host 的控制通道（或我方连其自注册的 `mojo_sdk.<n>`）；
 (2) 经 host_request_v2(LaunchApplet JSON) 下发启动；(3) 注入 iLink 登录态（ilink2.framework 在列）。
 **下一步**：查引擎是否有“直接拉起 applet / 指定 appid”的命令行/env 入口，优先走最短路径。
+
+### 十一·补二十：WMPF mojo 协议面已枚举——定位 LaunchApplet 等价物（2026-12-13）
+
+引擎框架内枚举出 `wmpf.*` mojo 接口/消息（`wmpf.mojom` 模块），关键：
+- **启动**：`wmpf.LaunchConfig`、`wmpf.AppletAgentRuntimeLaunchConfig` → `wmpf.AppletAgentRuntimeLaunchResponse`
+  （= Windows 侧 `LaunchApplet` + 二进制 launch config 的 Mac 等价物）。
+- **生命周期事件**：`wmpf.OnAppletOpeningEvent` / `OnAppletShowStateChangedEvent` / `OnAppletClosedEvent` /
+  `OnAppletInvokeThird` / `OnAppletQueryCustomMenuConfig`。
+- **JsApi / 能力**：`wmpf.JsApiBaseRequest/Response`、`OpenDocument`、`ChooseMessageFile`、
+  `OpenChannelsLive`、`OpenADCanvas`、`AddShellLink`、`ShowUpdatableMessageSubscribeButton`、`WXWork*`、
+  `Playable*`（广告/小游戏）、`CustomMenuConfig`、`OnCustomMenuItemClicked*`。
+
+与 host SDK 对应：`libmojo_sdk` 的 `mojo_sdk_host_request_v2(Request{kind==2}, Reply)` 以
+serde_json_lenient JSON 封装这些 wmpf 消息；**拉起小程序 = 发 `AppletAgentRuntimeLaunch`（携 LaunchConfig）**。
+
+**至此三块拼齐**：(1) 引擎=Electron 可独立运行；(2) 完整 WMPF 协议面（含启动/事件/JsApi）；
+(3) host SDK（prepare/connect/request_v2/runtime/send_event）。剩余集成：接通 WMPF 控制通道 →
+host_request_v2 发 AppletAgentRuntimeLaunch(LaunchConfig JSON) → 注入 iLink 登录态（ilink2.framework）。
+**下一步**：还原 `AppletAgentRuntimeLaunchConfig` / `LaunchConfig` 的字段（appid/path/scene/登录），
+组出最小 launch JSON；并确定 host↔engine 控制通道的接通方式（engine 自注册名 vs host 传入名）。
