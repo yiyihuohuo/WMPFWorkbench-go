@@ -959,3 +959,26 @@ harness 扩展为：`prepare_named` → `named_channel_argument` → `fork`+`exe
 4. 可能需注入 iLink 登录态（接 sidecar）+ 过 f27。
 **结论**：Stage 1–3 已证明可从自有进程驱动官方 SDK（prepare→spawn→connect，返回明确错误码、SDK 不崩），
 新主线端到端走到 connect；剩余均为已知集成任务而非黑盒。
+
+### 十一·补十六：流程纠正——host_launch 才是正解（rendezvous 自 spawn），prepare_named 流程错了（2026-12-12）
+
+给 spawn 的引擎注入 machprobe 追踪 bootstrap：引擎只 `check_in` **它自己的** `mojo_sdk.<n>` 与
+`MachPortRendezvousServer.<自身pid>`（作为 broker 服务其子进程），**从不 `look_up` 我们 prepare_named
+产生的那条 `mojo_sdk.<n>`**。即根(browser)引擎不把我们的 `--mojo-named-platform-channel-pipe` 当主通道。
+且 `connect_named` 实为**阻塞式 accept**（给引擎时间后它 alarm 阻塞），在等一个永不到来的连接。
+
+反汇确认：`host_launch` 与 `prepare_named` 仅差一个尾部函数——host_launch 调 `0x5120`、prepare_named 调
+`0x54b8`。`0x5120(handle, cfg)`：strlen(cfg)、读 `handle+0xf8`(运行时对象)、投递异步 launch 任务。
+SDK 字符串含 **`base/process/launch_mac.cc` / `LaunchProcess` / `%s.XPlayerMachPortRendezvousServer.%d`**。
+
+**结论（流程纠正）**：**`host_launch` 才是正确入口**——它内部用 `LaunchProcess` 自 spawn 引擎，并以
+**rendezvous**（SDK 自己的 `XPlayerMachPortRendezvousServer`）建通道，契合根 browser 引擎（真实 argv 用
+`--mojo-platform-channel-handle`）。`prepare_named`+自 spawn+`connect_named`（named 通道）是错误流程，
+故引擎不来连、connect_named 阻塞。
+
+依赖：`0x5120` 读 `handle+0xf8`(运行时)，公共 setup `0x4f28` 检查全局运行时单例(数据段 0x129000+0xa80)。
+→ 正确序列应为 **先 `runtime_connect` 建运行时，再 `host_launch(cfg, params)`**（cfg 疑为引擎路径/launch 规格）。
+
+**下一步**：按 `runtime_connect → host_launch` 序列调用；补 runtime_connect 的 (w0,x1,config) 与
+host_launch 的 cfg 语义；观察引擎是否经 SDK 的 rendezvous 连上（machprobe 应看到引擎 look_up
+`XPlayerMachPortRendezvousServer`）。

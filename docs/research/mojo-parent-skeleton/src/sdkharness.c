@@ -92,21 +92,30 @@ int main(int argc, char **argv) {
     };
     char rootArg[4096]; snprintf(rootArg, sizeof rootArg, "--wmpf_root_dir=%s", tmpRoot);
     eargv[6] = rootArg; eargv[7] = (char*)arg;
-    extern char **environ;
     pid_t epid = fork();
-    if (epid == 0) { execv(enginePath, eargv); _exit(127); }
+    if (epid == 0) {
+        // Trace the engine's bootstrap activity: does it look up our named channel?
+        setenv("DYLD_INSERT_LIBRARIES",
+               "/private/tmp/claude-501/s/326424324263/scratchpad/mojo-parent/machprobe.dylib", 1);
+        freopen("/tmp/engine_trace.txt", "w", stderr);
+        execv(enginePath, eargv); _exit(127);
+    }
     fprintf(stderr, "[SDK] spawned engine pid=%d with named pipe\n", epid);
 
-    // connect_named, bounded by an alarm so a blocking call is visible.
+    // Poll + retry connect_named, giving the engine time to start and look up the
+    // bootstrap name. Each call alarm-bounded so a block is visible.
     signal(SIGALRM, alrm);
-    alarm(12);
-    fprintf(stderr, "[SDK] calling connect_named...\n");
-    int rc = connect_named(handle);
-    alarm(0);
-    fprintf(stderr, "[SDK] connect_named -> %d; is_connected=%d\n", rc, is_connected(handle));
-    sleep(1);
-    fprintf(stderr, "[SDK] is_connected (post) = %d\n", is_connected(handle));
+    for (int i = 0; i < 10; i++) {
+        alarm(8);
+        int rc = connect_named(handle);
+        alarm(0);
+        int ic = is_connected(handle);
+        fprintf(stderr, "[SDK] try %d: connect_named -> %d; is_connected=%d\n", i, rc, ic);
+        if (ic || rc == 0) break;
+        usleep(500000);
+    }
     kill(epid, SIGKILL); int st; waitpid(epid, &st, 0);
     fprintf(stderr, "[SDK] engine reaped status=0x%x\n", st);
+    fprintf(stderr, "[SDK] --- engine bootstrap trace (grep mojo_sdk) ---\n");
     return 0;
 }
