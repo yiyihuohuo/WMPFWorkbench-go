@@ -442,3 +442,24 @@ sink 回调。**这从结构上确认了"多日逆向"的判断**：路线清晰
 自建宿主尚未产生它**。两条可能的产生方式：(a) 通过导出的 `EarlyLoadIpcSetBrowserSinkV1` 在进程内
 注入(需逆清其回调时序与 `0x149800` ready 条件)；(b) 完成足够的 mojo 握手让"父端"把该消息送进
 分发器 `0x137e0`。无论哪条，剩余都是应用层 ABI/时序逆向(多日)，但根因与目标函数地址现已全部锁定。
+
+### 十·补六：运行时插桩确证——init 消息只来自 mojo 通道（2026-12-12，修正）
+
+用注入 dylib 拦 `getenv`/`open`/`abort` 跑 WeChatAppEx(重签去 inherit 版)到 abort，trace 显示
+abort 之前引擎只做了：读 `<exe dir>/Info.plist`(我们的拷贝目录没有→失败)、读自身可执行、
+创建 `<wmpf_root_dir>/cache/ldmain.mmap`(O_RDWR|O_CREAT)、读 `/dev/urandom`，随后撞门禁 abort。
+**全程没有 getenv 任何 WMPF/IPC 初始化变量，也没 open 任何“初始化消息”文件。**
+
+结合此前"传/不传/乱传 mojo handle，abort 退出码完全相同(134)"：门禁全局
+(`0x149970/80/88`)**只有在真实 mojo 握手把 EarlyLoadIpc init 消息送进分发器 `0x137e0` 时**
+才会被 `0x4c204` 填上。既不走 env、也不走文件。
+
+**对第十节结论的修正(更保守)**：进程内走 `EarlyLoadIpcSetBrowserSinkV1` 的"捷径"**单独走不通**
+——该导出在内部全局对象 `*(0x149800)` 建好前返回 -3，而那个对象是握手阶段才创建的。因此
+**要越过早 abort，确实需要一个能完成 mojo invitation 握手、并下发那条 EarlyLoadIpc init 消息的
+父端**，无法纯进程内注入绕过。这部分收回了"mojo 传输层可完全不自建"的早期乐观判断。
+
+**最小父端的边界(仍小于完整 browser-process 父端)**：只需(1)建 mach PlatformChannel；
+(2)posix_spawn 真实 WeChatAppEx 并补齐 `<exe dir>/Info.plist`、有效 `--mojo-platform-channel-handle`、
+`wmpf_root_dir`;(3)实现 M144 mojo invitation + node-channel 握手到能收发应用层消息；
+(4)下发 EarlyLoadIpc init 消息(字段布局见门禁/`0x4c204` 入参)让引擎过 abort。(3)是多日硬骨头。
