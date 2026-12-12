@@ -49,6 +49,9 @@ func TestPathsDoNotDependOnWorkingDirectory(t *testing.T) {
 	t.Setenv("WMPF_HOME", root)
 	t.Setenv("APPDATA", "")
 	t.Setenv("WMPF_DATA_ROOT", filepath.Join(root, "custom-profile"))
+	// Keep the test hermetic: point the macOS WeChat applet discovery at a dir
+	// with no packages/ subtree so it contributes nothing on a dev machine.
+	t.Setenv("WMPF_WECHAT_APPLET_DIR", filepath.Join(root, "no-wechat"))
 	p, err := Resolve("")
 	if err != nil || p.Root != root || p.Profile != filepath.Join(root, "custom-profile") {
 		t.Fatalf("paths: %+v %v", p, err)

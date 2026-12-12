@@ -769,7 +769,7 @@ func New(p app.Paths) *Service {
 	}
 	_ = account.MigrateDumpRemoteHome(remoteHome)
 	a := account.New(cfg)
-	tool := filepath.Join(p.Root, "build", "wxapkg-offline.exe")
+	tool := filepath.Join(p.Root, "build", app.ExeName("wxapkg-offline"))
 	if v := os.Getenv("WMPF_WXAPKG_TOOL"); v != "" {
 		tool = v
 	}

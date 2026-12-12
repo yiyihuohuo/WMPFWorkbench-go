@@ -30,7 +30,10 @@ func Ensure(dataDir string) (map[string]string, error) {
 	rawFiles := map[string][]byte{}
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(name), ".exe") {
+		// Windows helpers carry a .exe suffix; the macOS/Linux build script
+		// drops bare executables (e.g. wxapkg-offline) into the same dir. Skip
+		// only directories and dotfiles such as the .keep placeholder.
+		if entry.IsDir() || strings.HasPrefix(name, ".") {
 			continue
 		}
 		raw, err := files.ReadFile("bin/" + name)
@@ -166,17 +169,28 @@ func pathWithin(root, path string) bool {
 }
 
 // Apply sets the environment variables consumed by hostruntime and wxapkg.
+// Helpers are matched by base name so it works whether the embedded file
+// carries a .exe suffix (Windows) or is a bare executable (macOS/Linux).
 func Apply(paths map[string]string) {
-	if v := paths["wmpf-observer.exe"]; v != "" {
+	if v := find(paths, "wmpf-observer"); v != "" {
 		os.Setenv("WMPF_OBSERVER_PATH", v)
 	}
-	if v := paths["wmpfhost_integrated.exe"]; v != "" {
+	if v := find(paths, "wmpfhost_integrated"); v != "" {
 		os.Setenv("WMPF_HOST_PATH", v)
 	}
-	if v := paths["wxapkg-offline.exe"]; v != "" {
+	if v := find(paths, "wxapkg-offline"); v != "" {
 		os.Setenv("WMPF_WXAPKG_TOOL", v)
 	}
-	if v := paths["wxapkg-dump.exe"]; v != "" {
+	if v := find(paths, "wxapkg-dump"); v != "" {
 		os.Setenv("WXAPKG_DUMP_EXE", v)
 	}
+}
+
+// find returns the path of the helper named base, with or without a .exe
+// suffix, so the same lookup serves every platform's build output.
+func find(paths map[string]string, base string) string {
+	if v := paths[base]; v != "" {
+		return v
+	}
+	return paths[base+".exe"]
 }

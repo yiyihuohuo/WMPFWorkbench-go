@@ -6,12 +6,25 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 	"wmpfworkbench/contract"
 	"wmpfworkbench/internal/app"
 	"wmpfworkbench/internal/core"
 )
+
+// TestMain keeps these tests hermetic: without an explicit override the macOS
+// applet discovery scans the real WeChat sandbox container, which is
+// TCC-protected and fails with "operation not permitted", turning the index
+// tool call into an error. Point discovery at a path that does not exist.
+func TestMain(m *testing.M) {
+	if os.Getenv("WMPF_WECHAT_APPLET_DIR") == "" {
+		os.Setenv("WMPF_WECHAT_APPLET_DIR", filepath.Join(os.TempDir(), "wmpf-no-wechat-applet-dir"))
+	}
+	os.Exit(m.Run())
+}
 
 func TestFrozenCatalogAndLivePolicy(t *testing.T) {
 	p, _ := app.Resolve(t.TempDir())

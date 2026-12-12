@@ -176,6 +176,7 @@ func TestCollectAndWriteDiagnosticZip(t *testing.T) {
 	}
 	t.Setenv("TEMP", tempLogs)
 	t.Setenv("TMP", tempLogs)
+	t.Setenv("TMPDIR", tempLogs) // os.TempDir on macOS/Linux reads TMPDIR, not TEMP/TMP
 
 	dir := filepath.Join(root, "data", "desktop", "sessions", "ccdd112233445566")
 	writeTestFile(t, filepath.Join(dir, "observation", "events.jsonl"),
@@ -260,6 +261,7 @@ func TestCollectWithoutEventsFileStillExports(t *testing.T) {
 	}
 	t.Setenv("TEMP", tempLogs)
 	t.Setenv("TMP", tempLogs)
+	t.Setenv("TMPDIR", tempLogs) // os.TempDir on macOS/Linux reads TMPDIR, not TEMP/TMP
 
 	dir := filepath.Join(root, "data", "desktop", "sessions", "ffffffffffffffff")
 	writeTestFile(t, filepath.Join(dir, "worker.json"), `{"session_id":"ffffffffffffffff","appid":"wxmissing"}`)
@@ -310,6 +312,7 @@ func TestManifestCoversAllArchiveFilesAndSelfHash(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("TEMP", filepath.Join(root, "temp"))
 	t.Setenv("TMP", filepath.Join(root, "temp"))
+	t.Setenv("TMPDIR", filepath.Join(root, "temp")) // os.TempDir on macOS/Linux reads TMPDIR, not TEMP/TMP
 	dir := filepath.Join(root, "data", "desktop", "sessions", "1122334455667788")
 	writeTestFile(t, filepath.Join(dir, "observation", "failure.json"), `{"session_id":"1122334455667788","state":"error","failed_at":"2026-11-27T12:59:06+08:00"}`)
 	failure, err := readJSONMap(filepath.Join(dir, "observation", "failure.json"))
@@ -381,6 +384,7 @@ func TestUILogTailTruncation(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("TEMP", filepath.Join(root, "temp"))
 	t.Setenv("TMP", filepath.Join(root, "temp"))
+	t.Setenv("TMPDIR", filepath.Join(root, "temp")) // os.TempDir on macOS/Linux reads TMPDIR, not TEMP/TMP
 	dir := filepath.Join(root, "data", "desktop", "sessions", "1234567812345678")
 	writeTestFile(t, filepath.Join(dir, "worker.json"), `{"session_id":"1234567812345678"}`)
 	failure := map[string]any{"session_id": "1234567812345678", "state": "error", "failed_at": "2026-11-27T12:59:06+08:00"}
@@ -429,6 +433,7 @@ func TestAttempt2ArtifactsCollected(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("TEMP", filepath.Join(root, "temp"))
 	t.Setenv("TMP", filepath.Join(root, "temp"))
+	t.Setenv("TMPDIR", filepath.Join(root, "temp")) // os.TempDir on macOS/Linux reads TMPDIR, not TEMP/TMP
 	dir := filepath.Join(root, "data", "desktop", "sessions", "a1b2c3d4e5f60718")
 	writeTestFile(t, filepath.Join(dir, "worker.json"), `{"attempt":1}`)
 	writeTestFile(t, filepath.Join(dir, "attempt-2", "worker.json"), `{"attempt":2,"marker":"ATTEMPT2_WORKER"}`)
@@ -457,6 +462,7 @@ func TestObservationFallbackForEventsAndBridge(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("TEMP", filepath.Join(root, "temp"))
 	t.Setenv("TMP", filepath.Join(root, "temp"))
+	t.Setenv("TMPDIR", filepath.Join(root, "temp")) // os.TempDir on macOS/Linux reads TMPDIR, not TEMP/TMP
 	dir := filepath.Join(root, "data", "desktop", "sessions", "9988776655443322")
 	writeTestFile(t, filepath.Join(dir, "worker.json"), `{}`)
 	writeTestFile(t, filepath.Join(dir, "events.jsonl"), "EVENT_ROOT\n")
@@ -499,6 +505,7 @@ func TestAgentLogDedupAndWiderWindow(t *testing.T) {
 	}
 	t.Setenv("TEMP", tempLogs)
 	t.Setenv("TMP", tempLogs)
+	t.Setenv("TMPDIR", tempLogs) // os.TempDir on macOS/Linux reads TMPDIR, not TEMP/TMP
 	dir := filepath.Join(root, "data", "desktop", "sessions", "5566778899aabbcc")
 	writeTestFile(t, filepath.Join(dir, "worker.json"), `{}`)
 	failure := map[string]any{"session_id": "5566778899aabbcc", "state": "error", "failed_at": "2026-11-27T12:59:06+08:00"}

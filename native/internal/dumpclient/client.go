@@ -21,8 +21,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
+
+	"wmpfworkbench/internal/app"
 )
 
 var (
@@ -41,11 +42,14 @@ const (
 	loginCheck    = "/api/ilink/login/check"
 	downloadPath  = "/api/ilink/download"
 	recentPath    = "/api/ilink/recent"
-	// exeName is the sidecar binary. It ships inside the release bundle
-	// (native/internal/bundle/bin) and is extracted next to the app at runtime,
-	// so its location is resolved relative to the executable, never hardcoded.
-	exeName = "wxapkg-dump.exe"
 )
+
+// exeName is the sidecar binary. It ships inside the release bundle
+// (native/internal/bundle/bin) and is extracted next to the app at runtime,
+// so its location is resolved relative to the executable, never hardcoded.
+// The name is platform-aware: "wxapkg-dump.exe" on Windows, "wxapkg-dump" on
+// macOS and other Unix, matching how the sidecar is built and bundled.
+var exeName = app.ExeName("wxapkg-dump")
 
 // Options configures the sidecar connection and process.
 type Options struct {
@@ -444,8 +448,8 @@ func (c *Client) startLocked(ctx context.Context) error {
 	// The sidecar outlives the call that started it: never bind cmd to ctx.
 	cmd := startCommand(context.Background(), c.opts.ExePath, args...)
 	cmd.Env = withEnv(os.Environ(), "WXAPKG_REMOTE_HOME", c.opts.RemoteHome)
-	// Detached from GUI console on Windows: CREATE_NO_WINDOW (0x08000000).
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
+	// Detached from GUI console on Windows: CREATE_NO_WINDOW. No-op elsewhere.
+	detachSidecar(cmd)
 	if err := cmd.Start(); err != nil {
 		return err
 	}

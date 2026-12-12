@@ -1,0 +1,401 @@
+# macOS 原生适配可行性调研（纯 Mac、不依赖 Windows）
+
+> 2026-12-09。目标：在 macOS 上原生实现工作台的**完整功能**（扫码登录、搜索、
+> 独立启动、运行时调试、代码还原、包导出、MCP 接入），机器上不运行任何 Windows。
+> 本文是证据驱动的可行性判断与分阶段计划，不是实现。所有结论来自本机
+> `WeChat.app 4.2.1` 二进制的真实观测（`nm` / `strings` / `codesign` / `file`）。
+
+## 一、总判断
+
+**从"撞死墙"修正为"可做，但是一个独立的逆向工程项目"。** 原先担心的两堵墙——引擎没有
+Mac 版、f27 信封无解——第一堵不成立，第二堵性质变了：
+
+- 引擎在 Mac 上**存在且同族**：`WeChat.app/Contents/MacOS/WeChatAppEx.app` 内的
+  `WeChatAppEx Framework`（393 MB，universal x86_64+arm64）就是 Windows `flue.dll`
+  的对应物，`wmpf_resources.pak`（32 MB，文件名与 Windows 完全一致）、
+  `libvk_swiftshader`、`icudtl.dat`、`ilink2.framework` 全部齐备。
+- 启动授权主体从"应用宝服务端"换成"微信自身的 iLink"：Mac 没有应用宝客户端，
+  但 Mac 微信**本来就能原生拉起小程序**，走的是 `ilink2.framework` + WeChat 自己的
+  握手，而不是应用宝的 f27 签发链。这是另一个（也更"原始"的）逆向问题，不是密钥墙。
+
+**决定性利好**：Mac 引擎把 Windows 上需要硬逆的操作直接做成了一等 CDP 命令
+（见 §3）。这意味着调试层和大部分控制层可以"用"而不是"凿"。
+
+**结论**：纯 Mac 原生完整功能**可行性为中到中高**，但它不是"移植"现有代码，而是用现有
+项目的方法论和 Go 骨架，针对一个不同的二进制（且很可能是 ARM64）重做宿主与启动层。
+预估是以"周"为单位的逆向工程，存在两个必须先验证的 Go/No-Go 关卡（§5 的 Gate 1/2）。
+
+## 二、各层可移植性
+
+| 层 | Windows 现状 | Mac 证据 | 结论 |
+|---|---|---|---|
+| 引擎本体 | 应用宝 `flue.dll 5.10.7300.414`，SHA 锁死 | `WeChatAppEx Framework` 393 MB，同族 pak | ✅ 有，但**换二进制/换版本** |
+| 宿主加载入口 | `GetBrowsingService` + host DLL | `_GetBrowsingService` 在 x86_64 与 arm64 **都导出** | ✅ 入口同名，内部重逆 |
+| 宿主初始化 patch | 写死 RVA（`0x1635C0`、`+0x92`…）、IBC/QI/handler | Mach-O，地址/调用约定全不同 | ❌ **全部重逆** |
+| 启动信封 | 应用宝 f27，服务端签发 | 引擎含 `\F27`、`force encrypt ... LaunchApplet` | ⚠️ 换成 WeChat iLink，待攻关 |
+| 调试通道 | 自建桥把 CDP 封进 WMPF 私有协议 | 引擎原生 `CdpCommand*` + `--allow-inspector` | ✅ **大幅简化**，见 §3 |
+| 运行时 hook | Frida + `base.add(RVA)` | Frida 支持 macOS（x64/arm64），但受签名约束 | ⚠️ 可做，有签名门槛 |
+| 平台伪装 | hook `.rdata` "windows" 7 字节 | Mac 引擎平台字面量不同 | ❌ 重做（但 Mac 场景未必需要） |
+| Go 外壳（MCP/配置/端口/日志） | Windows API + `_other.go` 空桩 | 已能在 Mac `go build ./...` | ✅ 基本可用，补实现 |
+| 登录协议 | 复用 wx-dump（应用宝 iLink）Rust sidecar | Mac 微信用 `ilink2.framework` | ⚠️ 授权主体不同，待定 |
+| 搜索 / 包导出 | 应用宝在线接口（wx-dump） | 与平台无关，纯网络协议 | ✅ Rust sidecar 可编 darwin |
+| 离线解密 | `vendor/KillWxapkg`，纯 Go | 与平台无关 | ✅ 直接可用 |
+
+## 三、关键利好：Mac 引擎的原生 CDP 自动化面
+
+`WeChatAppEx Framework` 内含一整套为小程序自动化设计的 CDP 命令，几乎与本项目 MCP
+工具一一对应：
+
+```
+CdpCommandLaunchApplet      CdpCommandCloseApplet      CdpCommandSearchApplets
+CdpCommandOauth             CdpCommandRouteToPage      CdpCommandNavigateBack
+CdpCommandEvaluateJavaScript CdpCommandGetDocument     CdpCommandGetOuterHTML
+CdpCommandGetAppletConfig   CdpCommandGetAppletPageInfo CdpCommandGetShareInfo
+CdpCommandCaptureScreenshot CdpCommandDispatchKeyEvent  CdpCommandDispatchTouchEvent
+CdpCommandInsertText        CdpCommandSleep
+```
+
+对照关键日志串：`CdpCommandLaunchApplet::Execute: app_id=`、
+`CdpCommandLaunchApplet: launch failed, result=`、`runtime not found after launch`，
+以及 `applet::AppletRuntimeManager::OnReceivedQrInfo(...)`。
+
+**含义**：Windows 上 `launch`/`route.navigate`/`cdp_evaluate`/截图/输入事件是靠宿主
+vtable patch + Frida 硬做；Mac 引擎把它们暴露成 CDP 命令。只要能让引擎起来并开出
+inspector 端口，这些能力多半"调命令"即可，无需复刻 Windows 宿主的全部 patch 序列。
+
+## 四、必须正视的硬骨头与未知
+
+1. **f27 / force-encrypt（最大未知）**。引擎含 `force encrypt enabled, rejecting
+   non encrypted LaunchApplet`。需查清 Mac 下 `CdpCommandLaunchApplet` 的启动参数是否
+   仍要求加密信封、该信封由谁签（WeChat 本地 iLink 态 vs 远端）。这是 Gate 1。
+2. **宿主自起 vs 借微信进程**。SIP 开启、`WeChatAppEx` 为 hardened runtime
+   (`flags=0x10000`) + `app-sandbox` 签名，**无法直接向微信进程注入 Frida**。正解沿用
+   Windows 思路：**自己写宿主进程 `dlopen` 这个 framework**，用自己的 ad-hoc 签名
+   （`allow-jit` + 关闭 library-validation），进程归我们、注入/patch 不受 SIP 限制。
+   这是 Gate 2：framework 能否脱离微信主程序、在自建宿主里 `GetBrowsingService`
+   初始化成功。
+3. **ARM64 + 版本差**。本机是 Apple Silicon，引擎是 universal。文档里的反汇编全是
+   x86。两条路：(a) 自建宿主以 x86_64 跑在 Rosetta 2 下、`dlopen` x86_64 切片，部分
+   复用 x86 方法论；(b) 直接逆 arm64 切片。另外 Mac 是 4.2.x、Windows 是
+   5.10.7300.414，偏移天然不同，Windows 的具体 RVA 只能当"找什么"的线索，不能直接用。
+4. **登录授权主体**。wx-dump 走的是应用宝 iLink；Mac 要走 WeChat 自身 iLink
+   (`ilink2.framework`)。搜索/包导出若也绑应用宝，则这两项在纯 Mac 下可能要换成
+   WeChat 侧等价接口，或保留应用宝**在线接口**（纯网络、与平台无关，Rust sidecar 可
+   编 darwin）——需确认应用宝在线接口是否对非 Windows 客户端可用。
+5. **平台伪装多半不需要**：Mac 引擎本就是桌面端，按 `platform` 分流的小程序在 Mac
+   微信里原本什么表现，就是适配后的表现；Windows 那套"伪装成 android"的 hook 不必移植。
+
+## 五、分阶段计划（带 Go/No-Go 关卡）
+
+**阶段 0 — Mac 可编译可运行的"离线子集"（低风险，先交付价值）**
+- 修 `dumpclient/client.go:448` 的 `SysProcAttr.CreationFlags`（拆 `_windows.go`/`_other.go`）。
+- `bundle.go` 与各处写死的 `*.exe`：按 `runtime.GOOS` 判平台与后缀。
+- wx-dump sidecar 编 darwin（arm64）；`vendor/KillWxapkg` 直接可用。
+- 产出：Mac 上能跑登录尝试、离线 `decrypt_wxapkg`、敏感扫描、路由解析、MCP 骨架。
+- 用 Wails `darwin/arm64` 打包替代 `build-release.ps1`。
+
+**阶段 1 — Gate 2：自建宿主拉起 framework（关键验证）**
+- 写最小 Mach-O 宿主：`dlopen "WeChatAppEx Framework"` → `dlsym(GetBrowsingService)` →
+  走通 IBC/QI。自签 `allow-jit` + `disable-library-validation` + `get-task-allow`。
+- 先在 Rosetta 下用 x86_64 切片，便于对照 Windows 方法论。
+- **No-Go 判据**：framework 强依赖微信主进程/独有 XPC 服务且无法在自建宿主内初始化。
+
+**阶段 2 — Gate 1：开 inspector 端口 + CdpCommandLaunchApplet 启动**
+- 让自建宿主带 `--allow-inspector` 开出 CDP 端口；用 `CdpCommandSearchApplets` /
+  `CdpCommandLaunchApplet` 实际拉起一个小程序。
+- 攻关 force-encrypt：确认启动参数是否需信封、信封来源（本地 iLink 登录态能否满足）。
+- **No-Go 判据**：启动强制要求远端签发且本地登录态无法满足的加密信封。
+
+**阶段 3 — 调试/控制层**
+- 若 Gate 1/2 过：把 inspector 端口接到现有调试桥/MCP，`cdp_*`、`route.*`、截图、
+  输入事件直接映射到原生 `CdpCommand*`。Frida 仅用于 CDP 覆盖不到的观测点。
+
+**阶段 4 — 登录/搜索/导出对齐**
+- 按 §4.4 结论决定 Mac 的登录与应用宝在线接口可用性，必要时换 WeChat iLink 等价路径。
+
+## 六、现有项目能复用什么、必须重写什么
+
+- **直接复用**：Go MCP 服务、工具编排、配置/端口/日志、离线解密、调试桥的 CDP 路由
+  与多客户端 reqId 机制、整体产品形态与 MCP 工具契约。
+- **方法论复用、代码重写**：宿主加载（入口同名 `GetBrowsingService`，内部全重逆）、
+  启动流程、平台/窗口/appid hook（改到 Mac 引擎偏移，且多数可被原生 CdpCommand 取代）。
+- **可能整体换实现**：登录授权（应用宝→WeChat iLink）、f27/force-encrypt 处理。
+- **多半不再需要**：平台伪装（Mac 本就是桌面端引擎）、Windows 作业对象/窗口隐藏/
+  netstat-tasklist 端口归属等 Windows 专属机制。
+
+## 六点五、阶段 0 实施结果（2026-12-09，已完成并实测）
+
+阶段 0（离线子集）已落地，在本机 macOS（Apple Silicon，arm64）上实测通过：
+
+- **编译**：`go build ./...` 与 `go vet ./...` 全绿；`go test ./...` 全部通过。
+  原先唯一的编译错误（`dumpclient` 用了 Windows 专属的 `SysProcAttr.CreationFlags`）
+  已拆成 `detach_windows.go` / `detach_other.go`。
+- **构建脚本**：新增 `native/build-mac.sh`，产出 41 MB arm64 `wmpf-gui`（GUI + 内嵌
+  MCP），内嵌 darwin 版 `wxapkg-offline`。Wails 链接需 `-framework
+  UniformTypeIdentifiers`（脚本已处理）。
+- **跨平台构建修复**：`rsrc.syso`（Windows COFF 资源）无平台后缀会让 darwin 链接报
+  `unknown file type`，已改名为 `rsrc_windows_amd64.syso`，仅在 windows/amd64 链接。
+- **MCP 服务**：`-mcp http` 在 Mac 原生监听、协议握手成功，`tools/list` 全部 51 个
+  工具注册正常。
+- **本机包发现**：新增 Mac WeChat 布局发现
+  （`~/Library/Containers/com.tencent.xinWeChat/Data/.wxapplet/packages/<appid>/<ver>`，
+  可用 `WMPF_WECHAT_APPLET_DIR` 覆盖）。`index` 正确列出本机 4 个小程序、`package.resolve`
+  正确解析。
+- **离线解密/还原（头号能力，端到端实测）**：Mac 微信的包是**明文 wxapkg**（`0xBE`
+  魔数，非 Windows 的 `V1MMWX` 加密），已放宽包选择（非 Windows 接受明文包）。通过 MCP
+  `decrypt_wxapkg` 对真实本机包 `wx716bccc82e390690` 成功还原 70 个文件、头校验通过、
+  `exit=0`；直接用 `wxapkg-offline` 对 `wx8111e39957a6dcc9` 还原出 241 文件完整工程。
+- **其余离线工具**：`scan.rules`、`login_status`（正确报无账号，待 sidecar）均正常。
+
+未做（阶段 0 范围外，符合预期）：真正的 GUI 窗口 `.app` 打包（Info.plist/图标）、
+登录/搜索/包导出所需的 darwin 版 `wxapkg-dump` sidecar、以及 `launch`/CDP（Gate 1/2）。
+
+改动文件：`dumpclient/{client,detach_*}.go`、`bundle/bundle.go`、`app/{paths,applets_*}.go`、
+`wxapkg/manager.go`、`core/service.go`、`cmd/workbench-gui/rsrc_windows_amd64.syso`、
+`native/build-mac.sh`、测试与 `.gitignore`。
+
+## 六点八、Gate 2 实测进展（2026-12-10，自建宿主撞闸）
+
+在本机对已安装的 WeChat 4.2.1 / WeChatAppEx（个人研究、仅在自有进程内 `dlopen` 自带
+framework，不向微信进程注入）做了自建宿主 PoC，结论**比预期乐观**：
+
+- **✅ 最怕的那关过了**：393 MB 的 `WeChatAppEx Framework` 能被我们自己的 ad-hoc
+  签名进程 `dlopen` 加载——SIP 开启下，宿主带 `com.apple.security.cs.disable-library-validation`
+  + `allow-jit` entitlement 即可，无需关 SIP、无需注入微信。
+- **✅ 入口点确定**：真实启动链是 `WeChatAppEx`(102KB) → `dlopen libappextld.dylib`
+  → `dlsym AppExtMain` → 调用。`AppExtMain(argc,argv)` 是正确的 bootstrap 入口，
+  冷调 `GetBrowsingService` 必崩（跳 `0x0`，服务未初始化），与 Windows hostcpp 需先
+  IBC 一致。
+- **✅ 结构要求已摸清**：宿主二进制需放进**两层嵌套 .app**
+  （`Outer.app/Contents/MacOS/WeChatAppEx.app/Contents/MacOS/<host>`，模仿
+  `WeChat.app/.../WeChatAppEx.app/...`），并补三条 `@executable_path/../Frameworks*`
+  的 `LC_RPATH`。满足后 `AppExtMain` 跑完整引擎 bootstrap：自研加载器
+  `wcdyf_wrapper` 成功 `dlopen` 全部子框架（`MultiMediaDyn`/`ProtobufLite`/**`ilink2`
+  登录栈**/`owl`/`ilink_wrapper`/`libffmpeg` 等，`modules=12 success=1`），并自报
+  `product=WeChatAppEx, ext_param4=browser, xweb_version=2.5.9.26333`——即**以 browser
+  进程身份完成了引擎装载**。
+- **⚠️ 下一个硬骨头**：该 browser 进程被设计成**微信的子进程**，bootstrap 末期走
+  `[early_load_ipc]` 并尝试**继承父进程的 mach 端口建立 IPC**（`ipc_available=1`），
+  缺少父 IPC 通道后退出。等价于 Windows 上 hostcpp 处理的 mojo/auth 管道。独立拉起需
+  满足或打桩这条父 IPC；crashpad_handler 缺失为非致命，可忽略。
+
+**Gate 2 当前判定**：加载/签名/入口/依赖图/进程身份全部打通，**方向成立**；卡点收敛为
+“如何让 browser 进程脱离微信父进程的 mach-port IPC 握手独立运行”。这是明确的下一步逆向
+目标，但仍是未知数；其后才是 Gate 1（`CdpCommandLaunchApplet` + `force encrypt` 信封）。
+
+PoC 产物与日志：`$scratch/gate2/`（`appext_probe.c`、嵌套 `Nest.app`、`nest.out`）。
+
+## 六点九、父 IPC 握手已完全测绘（2026-12-10）
+
+用高频 ps 轮询捕获了微信真实启动小程序时的全部 `WeChatAppEx` 进程 argv（env 被 macOS
+限制读不到，但 argv 已足够）。完整脱敏记录见
+`docs/research/2026-12-10-wechatappex-launch-argv.txt`。进程拓扑与 Windows 同构：
+
+- **browser**（`WeChatAppEx`，父进程=微信主程序）：`--product-id=1002`
+  `--client_version=...` `--wmpf_root_dir=.../app_data/radium`
+  `--wechat-sub-user-agent=MicroMessenger/... MacWechat/...`
+  `--bundle-id=5A4RE8SF68.com.tencent.xinWeChat`
+  **`--mojo-platform-channel-handle=<继承的 mach 端口>`** ← 连回微信主程序的 mojo 通道。
+- **WMPF 服务**：`--type=utility --utility-sub-type=flue.mojom.ILinkServiceHost`
+  （“flue” 即引擎，与 Windows `flue.dll` 同名；ILink 为登录/网络栈），由 browser 派生。
+- **network / gpu**：标准 Chromium 子进程。
+- **小程序本体**：跑在专用 **`Helpers/WeApp.app`** renderer 里：
+  `--type=renderer --wmpf-appid=<appid> --wmpf-render-type=1`（`render-type=4 +
+  --wmpf-appid=preload-N` 为预加载 renderer）。
+- 所有子进程经 `--mojo-named-platform-channel-pipe=<bundle>.mojo_sdk.<n>`（browser 注册
+  的 mach bootstrap 服务名）连回 browser。真实启动**不含** `--remote-debugging-port`
+  / `--allow-inspector`——默认 **CDP inspector 关闭**，launch 走 mojo，不走 CDP。
+
+**启动链**：微信主程序 →(mojo LaunchApplet)→ `WeChatAppEx` browser →(按 appid)派生
+`WeApp` renderer。
+
+### Gate 结论（父 IPC 握手）
+
+“父 IPC 握手”的本质已确定：**Chromium Mojo（EDK）承载在 mach bootstrap 通道上，其上叠加
+微信私有的 WMPF/flue mojom 接口**（如 `flue.mojom.ILinkServiceHost` 及 applet 启动接口）。
+微信主程序是 mojo 的父端，LaunchApplet 由它经该通道下发给 browser。
+
+因此“脱离微信独立拉起”在 Mac 上的核心工作量是：**由自建宿主实现微信主程序那一侧的 mojo 端点**
+——完成 Chromium mojo 的 invitation/握手，并逆向 + 实现 WMPF 的私有 launch mojom。这是
+Windows 项目当年用 hostcpp 的 IBC/handler/mojo-pipe 啃下来的那块的 **Mac 直接对应物**，属
+**以周计的逆向工程，本会话无法完成，且不保证成功**。其后仍有 Gate 1（`force encrypt` 的 f27
+信封）。
+
+潜在捷径（仍需先过 mojo 握手）：自建宿主以 `--allow-inspector` 拉起 browser 后用
+`CdpCommandLaunchApplet` 经 CDP 下发——可省去逆向私有 launch mojom，但**省不掉** browser
+bootstrap 所需的 mojo 父端握手。
+
+**当前整体判定**：加载/签名/入口/依赖图/进程身份/启动参数/IPC 结构已全部测绘清楚，方向
+成立；但把 mojo 父端实现出来是一个独立的大工程，不是一次会话内能“啃穿”的。
+
+### 攻关 mojo 父端的靶已锁定（2026-12-10 续）
+
+- **复用引擎 mojo 不可行**：`WeChatAppEx Framework` 只导出 `FlueMain`/`GetBrowsingService`/
+  `AppExtMain` 及大量 `node::` 符号；mojo EDK 符号既不在导出表、也无任何 `mojo::` 内部
+  符号（整表仅约 1.0 万符号，已 strip），无法像 Windows RVA 那样按符号/偏移复用。
+- **引擎用的是标准 Chromium mojo（非魔改）**：二进制内可见
+  `mojo::internal::MultiplexRouter`、`mojo::InterfaceEndpointClient`、
+  `remote_cocoa::mojom::*` 等 stock 类型，以及 `mojo/public/mojom/base/version.mojom`。
+- **目标版本**：**Chromium 144.0.7559.236**（`Chrome/144.0.7559.236`），Node 20.19/22.x，
+  xweb 2.5.9.26333。独立实现的 mojo 父端必须对齐 **M144** 的 invitation + node-channel 线格式。
+
+**mojo 父端的具体工作项（长线，分多次）**：
+1. 取 Chromium `144.0.7559.236` 的 `//mojo` + `//base`，编成独立静态库（或重写 M144 的
+   node-channel/invitation 握手）。
+2. 自建宿主：建 `PlatformChannel`（mach 端口对）→ `posix_spawn` 真实 `WeChatAppEx` browser，
+   传captured 的 WMPF argv（`--product-id=1002`、`--wmpf_root_dir=...`、
+   `--client_version=...`、`--wechat-sub-user-agent=...`、`--bundle-id=...`）+
+   `--mojo-platform-channel-handle=<child port>`。
+3. 宿主侧跑 mojo node，`OutgoingInvitation::Send` 完成握手；browser 进入运行态。
+4. 逆向/提取 WMPF 私有 mojom（`flue.mojom.ILinkServiceHost` 及 applet 启动接口），由宿主
+   充当微信侧下发 `LaunchApplet(appid)`；或改以 `--allow-inspector` 起 browser 后用
+   `CdpCommandLaunchApplet` 经 CDP 下发（省步骤 4 的 mojom 逆向，但步骤 1–3 省不掉）。
+5. 过 Gate 1（`force encrypt` 的 f27 信封）。
+
+**结论**：本关已从“未知”收敛为“已完全定义、目标版本已锁定的多周工程”。继续推进的最小单元
+是“构建 M144 mojo 库 + 自建宿主做 mojo 父端”，无法在单次会话内完成。
+
+## 七、下一步（需用户确认后执行）
+
+建议从**阶段 0** 开始（低风险、立即可用、不触碰逆向），同时并行做**阶段 1 的最小宿主
+PoC** 去撞 Gate 2——这是整个方向成立与否的第一道闸。两个阶段都不涉及对微信进程注入，
+只在自有进程内 `dlopen` 自带 framework，属个人研究用途。
+
+## 八、在线侧 sidecar 落地：登录/搜索/导出已 Mac 原生可用（2026-12-12）
+
+关键认知修正：**登录 / 搜索 / 导出 不依赖本地微信引擎**，走的是 wxapkg-dump
+sidecar 的 **应用宝 iLink 网络协议**（MMTLS over HTTP），与 mojo 父端那关完全解耦。
+只有「启动 / 调试」才需要引擎。因此这半边无需等 Gate 1/2，可直接完成。
+
+- **上游定位**：sidecar 即 `github.com/yiyihuohuo/wx-dump`（Rust workspace，CLI 二进制名
+  `wx-dump`）。其 `serve --bind ADDR --workspace DIR` 接口、`/api/health`、
+  `/api/ilink/{account/keepalive,login/qr,login/check,download,recent,status}` 路由、
+  `x-api-protocol: 1` 响应头、`{ok,command,version,protocol,data}` Envelope 形状、
+  `WXAPKG_REMOTE_HOME` 环境变量——与 `native/internal/dumpclient` 的期望**逐条吻合**，
+  属 drop-in。无任何 Windows-only 依赖；TLS 走 `native-tls`（macOS 用 Security.framework）。
+- **已构建并实测**：`cargo build --release -p wx-dump-cli` 在本机产出 arm64 Mach-O
+  `wx-dump 1.0.0`；`serve` 起 server 后 `/api/health` 返回正确 Envelope + `x-api-protocol:1`，
+  OPTIONS `/api/ilink/account/keepalive` 返回 `Allow: POST`（Go 端版本探测判定为兼容新版）。
+- **已接入打包**：`build-mac.sh` 第 2 步自动发现/构建 sidecar（`WXAPKG_DUMP_EXE` 指定、
+  或 `WX_DUMP_SRC` 现编、或自动找 `../wx-dump/target/release/wx-dump`），捆绑为 embed 的
+  `wxapkg-dump`。GUI 启动时经 `bundle.Ensure` 释放到 `<data>/bin/versions/<ver>/wxapkg-dump`
+  并可执行（实测 `-rwx`，`--version` 正常）。
+- **可复现性**：wx-dump 源码已置于仓库同级 `/Users/<USER>/code/wx-dump`，build-mac.sh 免配置
+  自动发现。登录本身需交互式应用宝扫码（网络行为），管线已完整，非代码问题。
+
+**Mac 适配当前完成度**：
+| 功能 | 状态 |
+|------|------|
+| 解包 / 还原 / 扫描 / 索引（离线） | ✅ 原生可用（阶段 0） |
+| MCP server（stdio/http）+ GUI `.app`（图标/签名/起窗） | ✅ 原生可用 |
+| 登录 / 搜索 / 导出（在线，iLink sidecar） | ✅ 管线打通，sidecar 实测兼容 |
+| 启动 / 调试小程序（引擎 + mojo 父端 + Gate 1 f27） | ⛔ 多周工程，见第六/六点五/七节 |
+
+## 九、启动/调试前置闸实测:沙箱 inherit 已破,引擎在 mojo 之前另有早 abort（2026-12-12）
+
+对"自建父端能否直接 spawn 真实 WeChatAppEx browser"做了实测(拷贝可执行文件 + 重签，
+临时数据目录，不触碰真实微信 app/数据):
+
+1. **原样 spawn → SIGTRAP(退出 133),无输出。** WeChatAppEx 可执行文件带
+   `com.apple.security.inherit`(继承父沙箱)+ hardened runtime(`flags=0x10000`)+
+   Team `5A4RE8SF68`。被非沙箱的自建父进程拉起时，内核在 `libsystem_secinit` 阶段因
+   "无可继承的父沙箱"直接 trap。**这是第 0 道前置闸。**
+
+2. **去掉 inherit、ad-hoc 重签(加 `get-task-allow` + `disable-library-validation` +
+   `allow-jit`)→ SIGTRAP 消失。** 进程正常启动、越过 secinit，推进到
+   `dlopen @rpath/libappextld.dylib`。把 `@executable_path/../Frameworks` 指向真实
+   Frameworks 后，`libappextld` **加载成功**(dlopen 报错消失)。
+   **结论：launch/沙箱这道前置闸可由"自建宿主/重签去 inherit"解决，与 Gate 2 的
+   `dlopen + AppExtMain` 自宿主路线一致。**
+
+3. **但引擎随即在更深处静默 `abort()`(SIGABRT，退出 134，无 stderr/无崩溃报告)。**
+   差分测试:`--mojo-platform-channel-handle=<bogus>`、`--mojo-named-platform-channel-pipe=<bogus>`、
+   完全不传 mojo 参数——**四种情形退出码完全相同(134)**。说明此 abort 与 mojo 通道解析无关，
+   发生在 **mojo 握手层之前**的某个确定性 bootstrap 检查(疑似缺真实启动才具备的数据目录/
+   资源/必备启动项，或早期完整性检查)。`lldb` 挂载被 SIGILL 拒(框架含反调试)。
+
+**对问题 A 的修订**：mojo 父端握手仍是核心长线工作(第六/六点五节不变)，但其**前面还多一道
+"引擎 bootstrap 预检"闸**，必须先补齐引擎期望的启动环境让它越过这个早 abort、真正进入等待
+mojo 父端的状态，才谈得上握手。定位该 abort 的确切位置需先绕过框架反调试。推进顺序因此明确为:
+去 inherit 自宿主(已验证) → 补齐 bootstrap 环境越过早 abort(下一步，需反调试) →
+实现 M144 mojo 父端握手(多周) → WMPF mojom / CDP 下发 LaunchApplet → Gate 1 f27。
+
+## 十、定位早 abort → 发现引擎的进程内宿主 API（EarlyLoadIpc V1）（2026-12-12）
+
+用 `DYLD_INSERT_LIBRARIES` 注入一个拦 `abort()` 的小 dylib(重签二进制带
+`disable-library-validation`，可加载未签名 dylib；借此绕过挡住 lldb 的反调试)，抓到了
+第九节那个静默 abort 的调用栈与确切位置，并顺藤摸到引擎的宿主集成接缝。
+
+**abort 调用栈**：`abort ← AppExtMain+0x3a24(失败 thunk) ← AppExtMain+0x45c(判定点)`。
+判定点 `libappextld.dylib` 内反汇编：
+```
+mov  w0, #4            ; 以 4 为参数
+bl   0x4c560           ; 调门禁函数
+cbnz w0, <继续>        ; 返回非0 → 正常启动
+bl   0xbc74 (→abort)   ; 返回0   → abort
+```
+门禁函数 `0x4c560` 读取 `0x149970/0x149980/0x149988/0x149990` 几个全局量做版本/非空校验
+（`cmp w0,#3 / ccmp 各全局,#0`）。这些全局量正是另一个函数写入的——
+
+**引擎对外仅导出 3 个函数(libappextld 全部 `T` 符号)**：
+| 导出符号 | 推断职责 |
+|----------|----------|
+| `AppExtMain` | 引擎主入口（browser 进程运行体） |
+| `EarlyLoadIpcSetBrowserSinkV1` | **宿主注册 browser sink + IPC 版本**（写上面那些全局量） |
+| `EarlyLoadIpcGetLaunchProviderV1` | **宿主取 launch provider**（下发 applet 启动的句柄） |
+
+`EarlyLoadIpcSetBrowserSinkV1` 内部 `strb w0;strb w1;strb w2;strb w3;str x0,[+0x988]`——
+即把 4 个字节(疑似 version_major/minor/flags + sink vtable 指针)存入门禁函数读取的全局量。
+主程序 `WeChatAppEx`(102KB)并不按名字导入这些符号(它只 dlopen+dlsym `AppExtMain`)，
+说明 `EarlyLoadIpc*V1` 是**专门留给外部宿主 dlsym 调用的集成接缝**。
+
+**对问题 A 的重大修订（路线可能大幅缩短）**：
+我们的单独启动之所以 abort，是因为**只调了 `AppExtMain` 而没先调 `EarlyLoadIpcSetBrowserSinkV1`
+注册 sink**，门禁校验那些全局量为 0 → 返回 0 → abort。这强烈暗示：
+**自建宿主也许无需从零重写 Chromium M144 的 mojo 父端**，而是走引擎自带的进程内宿主 API：
+`dlopen libappextld → EarlyLoadIpcSetBrowserSinkV1(填 V1 sink/版本) → AppExtMain → 
+EarlyLoadIpcGetLaunchProviderV1() → 经 provider 下发 LaunchApplet`。
+
+**下一步（有界、单独会话可做）**：逆清 `EarlyLoadIpcSetBrowserSinkV1` 的 V1 ABI——
+四个字节参数的语义(版本号多半要 ≥ 门禁阈值)、`x0` sink 对象的 vtable 布局与各回调签名；
+以及 `EarlyLoadIpcGetLaunchProviderV1` 返回对象的接口。做出能让 AppExtMain **越过早 abort、
+进入运行态**的最小宿主，即打通启动链的关键一跃。若该路成立，Gate 的"多周 mojo 父端"可能降为
+"逆 V1 ABI + 实现 sink 回调"的小得多的工作量。原裸 mojo 路线(第六/六点五节)作为此路不通时的后备。
+
+### 十·补：两个 EarlyLoadIpc 导出函数的 ABI 轮廓（2026-12-12 续）
+
+反汇编两个导出本体(入口 0xbca0 / 0xbcb4；注意 objdump 的 `+0x4xxxx` 标注是 strip 后
+就近符号假象，真正入口就是这两个地址)：
+
+- `EarlyLoadIpcGetLaunchProviderV1(x0)`：`x0 = *(0x149800); tailcall helper_0xf588(x0, x0_in)`。
+- `EarlyLoadIpcSetBrowserSinkV1(x0=sink, x1)`：`obj = *(0x149800); if(!obj) return -3;
+  else { method_0xf5e0(obj, sink, x1); return 0; }`。
+
+**要点**：两者都依赖内部全局对象 `0x149800`，该对象由 `AppExtMain` 自身早期创建；
+`SetBrowserSinkV1` 在它为 NULL 时返回 **-3**。这意味着调用时序不是"先 Set 再 AppExtMain"，
+而更可能是 **AppExtMain 内部在创建该对象后、经某回调回调到宿主**，或宿主需在 AppExtMain 的
+某阶段(另一线程/回调)再调 Set。门禁函数 `0x4c560` 读的 `0x14997x~0x14999x` 与 `0x149800`
+是同族状态。**下一步**:逆 `method_0xf5e0` 与 helper_0xf588 的参数、`sink`(x0)对象的 vtable
+回调签名，以及 `0x149800` 的创建点与"回调宿主"的时机，确定正确调用时序——这是做出最小可用
+宿主的最后一段 ABI 逆向，属多日工作量。
+
+### 十·补二：GetLaunchProviderV1 的版本化结构体 ABI（2026-12-12 续）
+
+`helper_0xf588`(GetLaunchProviderV1 的尾调目标)揭示启动提供者走版本化结构体约定：
+```
+EarlyLoadIpcGetLaunchProviderV1(out*):
+  provider = *(0x149800)
+  if (!provider || !out) return -1
+  if (!([provider+0x20] & 1)) return -1           // provider 必须 ready
+  if (out->size(u32@0x0) < 0x20) return -1         // 调用方结构体 ≥ 32 字节
+  if (out->version(u32@0x4) != 2) return -1        // 版本必须 == 2
+  out->obj(@0x8)   = provider
+  out->fn0(@0x10)  = 0x1257c                        // 启动提供者方法指针 1
+  out->fn1(@0x18)  = 0x12a80                        // 启动提供者方法指针 2
+  return 0
+```
+即宿主传一个 `{u32 size; u32 version=2; …}` 头的 ≥32 字节缓冲，引擎回填 provider 对象 +
+两个函数指针(`0x1257c`、`0x12a80`，待反汇编确认其中之一即 LaunchApplet 类接口)。
+`SetBrowserSinkV1` 转发的 `method_0xf5e0` 则是把 sink 对象字段拷入 provider 内部并登记。
+**最小宿主所需的 ABI 现已定位到"再逆 0x1257c/0x12a80 两个方法 + sink 对象 vtable + 0x149800
+创建/ready 时机"即可**，仍属多日逆向，但目标函数地址均已锁定。

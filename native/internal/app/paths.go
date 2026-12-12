@@ -11,8 +11,19 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 )
+
+// ExeName returns an executable's file name for the host platform: base with a
+// .exe suffix on Windows, and the bare base elsewhere. Native helpers are built
+// per platform, so paths to them must not hardcode .exe.
+func ExeName(base string) string {
+	if runtime.GOOS == "windows" {
+		return base + ".exe"
+	}
+	return base
+}
 
 var AppID = regexp.MustCompile(`^wx[0-9a-f]{16}$`)
 var userID = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -135,6 +146,10 @@ func (p Paths) Applets() ([]Applet, error) {
 			}
 		}
 	}
+	// Native WeChat stores applet packages under a platform-specific layout
+	// that does not follow the Windows users/<hash>/applet nesting (on macOS it
+	// is a flat .wxapplet dir). platformAppletDirs appends those directly.
+	out = append(out, platformAppletDirs()...)
 	return out, nil
 }
 func (p Paths) Describe() map[string]any {

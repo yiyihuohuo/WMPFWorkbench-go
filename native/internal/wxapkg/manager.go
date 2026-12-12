@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -234,6 +235,14 @@ func (m *Manager) output(o Options, version string) (string, error) {
 	}
 	return path, nil
 }
+// processable reports whether a local package should be fed to the offline
+// worker. Windows stores V1MMWX-encrypted packages that must be decrypted;
+// macOS (and other non-Windows WeChat builds) store plaintext wxapkg that the
+// same worker unpacks, so accept those too.
+func processable(r app.Package) bool {
+	return r.Encrypted || runtime.GOOS != "windows"
+}
+
 func (m *Manager) Start(o Options) map[string]any {
 	if !app.AppID.MatchString(o.AppID) {
 		return blocked("appid 必须是 wx+16位小写十六进制（解密密钥由 appid 派生）")
@@ -262,12 +271,12 @@ func (m *Manager) Start(o Options) map[string]any {
 	}
 	versions := []string{}
 	for _, r := range rows {
-		if r.Encrypted && !slices.Contains(versions, r.Version) {
+		if processable(r) && !slices.Contains(versions, r.Version) {
 			versions = append(versions, r.Version)
 		}
 	}
 	if len(versions) == 0 {
-		return blocked("本机没有该 appid 的 V1MMWX 加密包")
+		return blocked("本机没有该 appid 的 wxapkg 包（Windows 为 V1MMWX 加密包，macOS 为明文 wxapkg）")
 	}
 	sort.Slice(versions, func(i, j int) bool {
 		a, e1 := strconv.ParseInt(versions[i], 10, 64)
@@ -299,7 +308,7 @@ func (m *Manager) Start(o Options) map[string]any {
 	selected := []app.Package{}
 	packageSources := []string{}
 	for _, r := range rows {
-		if r.Encrypted && r.Version == ver {
+		if processable(r) && r.Version == ver {
 			selected = append(selected, r)
 			if !slices.Contains(packageSources, r.Source) {
 				packageSources = append(packageSources, r.Source)

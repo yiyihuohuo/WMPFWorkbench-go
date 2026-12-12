@@ -99,8 +99,8 @@ func TestParseListenerPIDsIgnoresForeignAndMalformedLines(t *testing.T) {
 
 func TestIsManagedSidecarPath(t *testing.T) {
 	root := filepath.Join("C:", "workbench", "data")
-	inside := filepath.Join(root, "bin", "wxapkg-dump.exe")
-	outside := filepath.Join("C:", "other", "wxapkg-dump.exe")
+	inside := filepath.Join(root, "bin", exeName)
+	outside := filepath.Join("C:", "other", exeName)
 	if !isManagedSidecarPath(inside, root) {
 		t.Fatal("inside path should be managed")
 	}
@@ -129,7 +129,7 @@ func TestReplaceIncompatibleSidecarSafety(t *testing.T) {
 	c := New(Options{BaseURL: "http://127.0.0.1:1", ManagedDir: managed})
 
 	inspectListener = func(port int) (listenerProcess, error) {
-		return listenerProcess{PID: 4321, Path: filepath.Join(outside, "wxapkg-dump.exe")}, nil
+		return listenerProcess{PID: 4321, Path: filepath.Join(outside, exeName)}, nil
 	}
 	if err := c.replaceIncompatibleSidecar(context.Background()); err == nil ||
 		!strings.Contains(err.Error(), "不在工作台数据目录") {
@@ -139,7 +139,7 @@ func TestReplaceIncompatibleSidecarSafety(t *testing.T) {
 		t.Fatal("outside process was killed")
 	}
 
-	oldPath := filepath.Join(managed, "bin", "wxapkg-dump.exe")
+	oldPath := filepath.Join(managed, "bin", exeName)
 	inspectListener = func(port int) (listenerProcess, error) {
 		return listenerProcess{PID: 4321, Path: oldPath}, nil
 	}
@@ -152,10 +152,10 @@ func TestReplaceIncompatibleSidecarSafety(t *testing.T) {
 		t.Fatal("same-path old binary was killed")
 	}
 
-	c.opts.ExePath = filepath.Join(managed, "bin", "versions", "new", "wxapkg-dump.exe")
+	c.opts.ExePath = filepath.Join(managed, "bin", "versions", "new", exeName)
 	// A stale netstat snapshot must not kill a recycled PID.
 	inspectImagePath = func(pid int) (string, error) {
-		return filepath.Join(managed, "bin", "versions", "other", "wxapkg-dump.exe"), nil
+		return filepath.Join(managed, "bin", "versions", "other", exeName), nil
 	}
 	if err := c.replaceIncompatibleSidecar(context.Background()); err == nil ||
 		!strings.Contains(err.Error(), "复核") {
@@ -177,8 +177,9 @@ func TestReplaceIncompatibleSidecarSafety(t *testing.T) {
 func TestEnsureIncompatibleReportsOldProcess(t *testing.T) {
 	oldInspect := inspectListener
 	defer func() { inspectListener = oldInspect }()
+	managedDir := t.TempDir()
 	inspectListener = func(port int) (listenerProcess, error) {
-		return listenerProcess{PID: 4321, Path: `C:\workbench\data\bin\wxapkg-dump.exe`}, nil
+		return listenerProcess{PID: 4321, Path: filepath.Join(managedDir, "bin", exeName)}, nil
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -191,7 +192,7 @@ func TestEnsureIncompatibleReportsOldProcess(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := New(Options{BaseURL: srv.URL, AutoStart: false, ManagedDir: `C:\workbench\data`})
+	c := New(Options{BaseURL: srv.URL, AutoStart: false, ManagedDir: managedDir})
 	err := c.Ensure(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "旧版 wxapkg-dump") ||
 		!strings.Contains(err.Error(), "PID 4321") {

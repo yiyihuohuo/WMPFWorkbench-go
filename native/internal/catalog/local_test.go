@@ -8,6 +8,18 @@ import (
 	"wmpfworkbench/internal/app"
 )
 
+// TestMain keeps the catalog tests hermetic: without an explicit override the
+// macOS applet discovery would scan the real WeChat sandbox container, which is
+// TCC-protected and fails with "operation not permitted" on a developer's Mac.
+// Point it at a path that does not exist so platform discovery contributes
+// nothing; tests that exercise discovery set their own fixture dir.
+func TestMain(m *testing.M) {
+	if os.Getenv("WMPF_WECHAT_APPLET_DIR") == "" {
+		os.Setenv("WMPF_WECHAT_APPLET_DIR", filepath.Join(os.TempDir(), "wmpf-no-wechat-applet-dir"))
+	}
+	os.Exit(m.Run())
+}
+
 func fixtureFile(t *testing.T, path, data string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
