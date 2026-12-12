@@ -937,3 +937,25 @@ harness 扩展为：`prepare_named` → `named_channel_argument` → `fork`+`exe
    注册（或后台线程调用），使引擎查名时服务已就绪。
 3. 补齐引擎存活所需最小 argv/env（crashpad、seatbelt 等）。
 修通后 connect_named 应返回成功、is_connected=1，再进 Stage 4（host_launch / host_request_v2）。
+
+### 十一·补十五：双重加载定性 + host_launch≡prepare_named 前半；连通模型待对齐（2026-12-12）
+
+- **双重加载定性**：`DYLD_PRINT_LIBRARIES` 显示 harness dlopen 阶段即加载了 /Applications 那份
+  ProtobufLite（与 scratchpad 并存，7 处）。因 WeChat 这些 framework **混用 @rpath + 绝对
+  `/Applications` install_name**；把 harness 放进 bundle 内运行仍如此。属 WeChat 固有特性、
+  objc 告警，**非 connect 失败主因**（引擎 exit(0) 多半是连不上后自行收场）。
+- **host_launch 与 prepare_named 前半段逐字节相同**：都建 544B HostHandle、`0xa254` 以 params 初始化、
+  建 "3" 串、校验 handle+0x150==1；仅尾部 finalizer 不同。→ 两者都是“按不同模式创建 handle”，
+  **host_launch 本身不在此处 LaunchProcess**；spawn 由后续调用触发。SDK 模型：
+  建 handle(named/launch 模式) → 通道 →（spawn）→ connect →（request）。
+- **connect_named=4 主因假设**：真实根引擎(pid 22184)用 `--mojo-platform-channel-handle`(rendezvous)，
+  而 named-pipe 是**子进程**通道；我们把 named-pipe 当根引擎主通道，引擎可能不接 → 连不上。
+
+**下一步（续调）**：
+1. 试 `host_launch` 路径（可能是 SDK 自 spawn + 正确通道的一体化入口），对比 connect 行为；
+   或给根引擎补 rendezvous 通道，弄清 SDK 期望哪种。
+2. 反汇 prepare_named/host_launch 各自的尾部 finalizer，确定 handle 的“模式”字段与 spawn 触发点。
+3. 补 Request/Reply 的 JSON schema（host_request_v2），再 LaunchApplet。
+4. 可能需注入 iLink 登录态（接 sidecar）+ 过 f27。
+**结论**：Stage 1–3 已证明可从自有进程驱动官方 SDK（prepare→spawn→connect，返回明确错误码、SDK 不崩），
+新主线端到端走到 connect；剩余均为已知集成任务而非黑盒。
