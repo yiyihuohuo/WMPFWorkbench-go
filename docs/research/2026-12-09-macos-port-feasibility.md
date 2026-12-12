@@ -399,3 +399,12 @@ EarlyLoadIpcGetLaunchProviderV1(out*):
 `SetBrowserSinkV1` 转发的 `method_0xf5e0` 则是把 sink 对象字段拷入 provider 内部并登记。
 **最小宿主所需的 ABI 现已定位到"再逆 0x1257c/0x12a80 两个方法 + sink 对象 vtable + 0x149800
 创建/ready 时机"即可**，仍属多日逆向，但目标函数地址均已锁定。
+
+### 十·补三：provider 方法是分层版本化工厂（2026-12-12 续，收束）
+
+反汇编 `0x1257c`(GetLaunchProvider 回填的方法指针之一)显示它本身又是一个版本化工厂:
+要求入参 `{size≥0x18, version==2}`，内部 `malloc(0x40)`、生成 8 字节 id、把 provider 存入新
+对象，再返回一个带 `0x12be4`/`0x12ce0` 两个方法指针的结果对象。即这套 EarlyLoadIpc 宿主 API
+是**逐层嵌套的版本化接口链**(全链 `version==2`)，要抵达 `LaunchApplet` 须逐层逆下去并实现
+sink 回调。**这从结构上确认了"多日逆向"的判断**：路线清晰、各层入口地址可逐一定位，但不是
+单次会话可收尾的工作。启动/调试到此为可执行的长线项，目标与方法均已锁定。
