@@ -71,7 +71,9 @@ Get-ChildItem -LiteralPath $bundleBin -Filter '*.exe' -File | Where-Object { $_.
 # 2. Icon from the original project (no custom artwork).
 $rsrc = (Get-Command rsrc -ErrorAction SilentlyContinue).Source
 if (-not $rsrc) { $rsrc = Join-Path (go env GOPATH) 'bin\rsrc.exe' }
-$syso = Join-Path $root 'native\cmd\workbench-gui\rsrc.syso'
+# Platform-suffixed so `go build` links it only on windows/amd64; a bare
+# rsrc.syso would break darwin/linux builds with "unknown file type".
+$syso = Join-Path $root 'native\cmd\workbench-gui\rsrc_windows_amd64.syso'
 if (Test-Path $rsrc) {
     & $rsrc -ico (Join-Path $root 'native\cmd\workbench-gui\assets\app_icon.ico') -o $syso
     if ($LASTEXITCODE) { throw 'icon resource generation failed' }
