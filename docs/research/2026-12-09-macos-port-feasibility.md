@@ -1187,3 +1187,24 @@ broker，子进程经 `mojo_sdk.<n>` 命名管道 + `--type` + `--disable-mojo-b
 “作为 broker 托管/连接一个引擎进程”。**下一步**：在这条 is_connected=1 的活连接上调 `host_request_v2`
 发 WMPF 请求，确认请求/响应机制与 JSON；并探明哪种 `--type`/`--wmpf-render-type`/`--wmpf-appid` 的子进程
 能承载并渲染小程序（真实的小程序是 `WeApp --type=renderer --wmpf-render-type=1 --wmpf-appid=...`）。
+
+### 十一·补二十七：SDK 通道传输 = _write + _mach_msg_send;捕获预言机思路（2026-12-13）
+
+`nm -u libmojo_sdk` 的 I/O 导入只有:`_read`、`_write`、`_mach_msg_send`、`__dispatch_source_type_mach_recv`
+(**无 sendmsg/recvmsg/sendto**)。即 SDK 的 mojo 通道:**用 `write()` 收发数据、`mach_msg_send` + 一个
+mach_recv dispatch source 处理 mach 端(端口/句柄传递)**。
+
+**捕获预言机思路**(完全合规,仅自有进程):既然 `connect_named` 能成(is_connected=1,见补二十六),
+SDK 作为 broker 已把真实的 `ConnectFromBrokerToNonBroker` 等 ipcz 字节经 `write`/`mach_msg_send` 发出。
+用 DYLD `__interpose` 钩这两个函数(`mojocap.dylib`)即可抓到**权威 MemV2 字节**,再回放到 host.c 的通道。
+
+**本轮工具摩擦(如实记录)**:
+- 钩 `mach_msg`(非 send)会因 `dlsym` 内部调用 mach_msg 造成无限递归 → 启动即挂;只能钩 `mach_msg_send`。
+- 钩 `write` 必须加 `__thread` 重入保护并跳过 fd≤2 与日志 fd,否则拦截自身 stdio 递归崩溃。
+- `mach_msg_send` 被 libdispatch 以 id=0 海量调用(单次运行 26 万+),须按 complex/非零 id 过滤。
+- **`connect_named` 成功具非确定性**(引擎子进程有时不连,与独立引擎偶尔自退同源);且输出到文件是块缓冲,
+  `kill -9` 丢缓冲 —— 使捕获窗口不稳定。
+
+**下一步**:稳定住 connect(循环重试直到 is_connected=1 再继续,行缓冲/实时 flush),在稳定连接上触发
+`host_request_v2`,用 mojocap 抓 `ConnectFromBrokerToNonBroker` + 请求帧的权威字节;并探明哪种 `--type`/
+`--wmpf-*` 子进程承载小程序渲染。工具已就位(`mojocap.dylib`),属可续作的明确工程,非盲猜。
