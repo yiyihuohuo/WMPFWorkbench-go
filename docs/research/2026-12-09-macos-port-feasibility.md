@@ -1091,3 +1091,22 @@ CFBundleIdentifier。带 `--bundle-id=5A4RE8SF68.com.tencent.xinWeChat` 时引�
 **意义**：rendezvous + channel_mac 传输层已完全工作，引擎在用 ipcz 与我方通信。缺口精确收敛为
 **ipcz 握手**：解析这 92B 的 `ConnectFromNonBrokerToBroker`，回 `ConnectFromBrokerToNonBroker`
 （含 NodeLinkMemory 128KiB 共享缓冲 + 初始 portals），之后即可在 ipcz 之上跑 wmpf mojo（LaunchApplet）。
+
+### 十一·补二十二：引擎首条 ConnectFromNonBrokerToBroker 完整解码（2026-12-13）
+
+host.c 收到的 92B MOJO body 拆解（channel_mac frame: desc_count=0, data_num_bytes=80）：
+- **IpczHeader(16B)**：size=16, num_handles=0, num_bytes=80, v2.creation_timeticks_us=0x50f0775b8
+- **ipcz MessageHeader(24B)**：size=24, version=0, **message_id=1 (ConnectFromNonBrokerToBroker)**,
+  reserved0=0, SequenceNumber=0, driver_object_data_array=0, reserved1=0
+- **params(40B)**，StructHeader{size=0x18=24, version=0} 后：
+  - 字段区(16B)：`00000000` `00000008` `00000030(=48)` `00000000`
+  - 结构体后(16B)：`10 00 00 00 01 00 00 00`（疑 ArrayHeader{num_bytes=16, num_elements=1}）+ `00*8`
+
+原始 hex（raw body 92B）：
+`00000000 50000000 00000000 | 10000000 50000000 b875070f 05000000 | 1800 01 00 ...`
+
+**下一步（ipcz 握手应答）**：构造 `ConnectFromBrokerToNonBroker`(message_id=0)：
+IpczHeader + MessageHeader(id=0) + params（protocol_version、num_initial_portals 需与引擎字段对齐；
+上面 `08`/`30` 待确证语义）+ 一个 NodeLinkMemory 主缓冲（128KiB 共享内存，作为 driver object / mach
+send right 经 complex 消息 descriptor 传给引擎）。发出后引擎应建立 NodeLink，可在其上跑 wmpf mojo。
+注意引擎 MemV2 布局与上游 M144 有 ~4B 差异，需按本条实测字节对齐，勿照搬上游 struct。
