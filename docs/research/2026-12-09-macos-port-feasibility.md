@@ -603,3 +603,35 @@ driver object 引用等）。
 node connect 消息（ConnectFromBrokerToNonBroker / ConnectFromNonBrokerToBroker）定义，
 解析此 80B、回正确的 broker→non-broker 连接消息，建立 ipcz NodeLink 与初始 portal，
 再到 WMPF mojom。ipcz 是独立且庞大的 IPC 协议，工作量不亚于 node/ports。
+
+### 十一·补六：引擎首条 ipcz 消息已解码 = ConnectFromNonBrokerToBroker（2026-12-12）
+
+取 `third_party/ipcz/src/ipcz/{message.h,node_messages.h,node_connector.cc}`（tag 144）后，
+把那 80B（Channel::Message，位于 mach body+12）解码成功。参数区完全自洽：
+
+| cm 偏移 | 字节 | 含义 |
+|---|---|---|
+| +36 | 18 00 00 00 | StructHeader.size = 24 |
+| +40 | 00 00 00 00 | StructHeader.padding = 0 |
+| +44 | 00 00 00 00 | V0.protocol_version = 0（= ipcz kProtocolVersion）|
+| +48 | 08 00 00 00 | V0.num_initial_portals = 8 |
+| +52 | 30 00 00 00 | V1.features = 偏移 48（指向数组）|
+| +56 | 00 00 00 00 | V1.padding |
+| +60 | 10 00 00 00 | ArrayHeader.num_bytes = 16 |
+| +64 | 01 00 00 00 | ArrayHeader.num_elements = 1 |
+| +68 | 00..(8B) | Features::Bitfield 元素 = 0 |
+
+→ 确认是 ipcz **`ConnectFromNonBrokerToBroker`（message_id=1）**，非 broker 子进程主动发出。
+ipcz 消息基址在 cm+12（features 偏移 48 = cm60−cm12 反推），MessageHeader 24 字节
+（其 size/version/message_id 三元组落在 cm+16：`18 00 01 00` = size24/ver0/**id1**），
+其前 cm[0..11](`10 00 00 00 50 00 00 00 <rnd4>`)是 mojo channel.cc 的 ipcz Channel 级封头
+（头长16/总长80/序号）。引擎的 ipcz 快照头部 micro-layout 与 144 源码略有出入，但参数语义一致。
+
+ipcz node 消息 id 表：0=ConnectFromBrokerToNonBroker, 1=ConnectFromNonBrokerToBroker,
+7=ConnectFromBrokerToBroker, 10/11/12=Request/Accept/RejectIntroduction, 20=AcceptParcel …
+
+**下一步（难点所在）**：回 **`ConnectFromBrokerToNonBroker`(id=0)**——它必须携带
+`broker_name`+`receiver_name`（两个 16B NodeName）、protocol_version、num_initial_portals，
+以及一个 **shared-memory driver object（link memory buffer）作为 `buffer` 字段**。这意味着要
+实现 ipcz 的 driver object 序列化 + 初始 link-memory 共享缓冲（mac 上为 mach 内存端口）+
+初始 portal。这是 ipcz 协议的实质重实现，多日~多周。传输/通道/首消息解码均已打通。
