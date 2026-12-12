@@ -463,3 +463,36 @@ abort 之前引擎只做了：读 `<exe dir>/Info.plist`(我们的拷贝目录�
 (2)posix_spawn 真实 WeChatAppEx 并补齐 `<exe dir>/Info.plist`、有效 `--mojo-platform-channel-handle`、
 `wmpf_root_dir`;(3)实现 M144 mojo invitation + node-channel 握手到能收发应用层消息；
 (4)下发 EarlyLoadIpc init 消息(字段布局见门禁/`0x4c204` 入参)让引擎过 abort。(3)是多日硬骨头。
+
+## 十一、关键突破：引擎可独立 boot，握手是标准 Chromium MachPortRendezvous（2026-12-12）
+
+搭父端骨架前先排除变量，结果连翻两项早先判断：
+
+**1. 早 abort 的真因是缺 bundle，不是缺 mojo init（修正第十·补六）。**
+之前只拷了可执行文件(无 Info.plist)。改为**拷贝完整 `WeChatAppEx.app`(含 Info.plist +
+Frameworks，764MB)、ad-hoc 重签去 inherit** 后，进程**不再 abort，持续运行**：
+加载全部子框架(`WeChatAppEx Framework`/`ilink2`/`owl`/`ilink_wrapper`/`libffmpeg` 等，均
+`status=ready`)，并向真实系统服务(windowserver.active / CARenderServer / coreservicesd /
+dock.server / configd)做 bootstrap 查找。**即：自建启动无需 mojo 父端即可越过早期初始化，
+门禁 abort 纯粹是 bundle 解析失败所致。**
+
+**2. 握手机制 = 标准 Chromium `MachPortRendezvousServer`（开源，非私有协议）。**
+引擎运行到需要 mojo 通道时，执行：
+```
+bootstrap_look_up(name = 5A4RE8SF68.com.tencent.xinWeChat.MachPortRendezvousServer.<child_pid>)
+  -> kr=1102 (BOOTSTRAP_UNKNOWN_SERVICE，我们没注册 → 随后退出)
+```
+这正是 Chromium `base/apple/mach_port_rendezvous.cc` 的 `MachPortRendezvousServer`：父进程以
+`<team_id>.<bundle_id>.MachPortRendezvousServer.<child_pid>` 之名注册一个 bootstrap 服务，
+子进程 `MachPortRendezvousClient` 查到后发一条带 audit token 的 mach 消息，父端回复一组
+`(key -> mach port)`，mojo 的 `PlatformChannel` 端口即在其中一个约定 key 下传入。
+
+**对剩余工作的再修正（路线进一步明确、且有开源参照）**：
+父端骨架需要：
+1. `posix_spawn` 完整 bundle 的(去 inherit 重签)WeChatAppEx，拿到 child_pid；
+2. 以 `…MachPortRendezvousServer.<child_pid>` 注册 bootstrap 服务(serve 一次 rendezvous 请求)；
+3. 按 Chromium MachPortRendezvous 协议回复 `(key->port)`，其中含 mojo PlatformChannel 的
+   接收/发送端；
+4. 在该 channel 上跑 mojo invitation(EDK)握手；
+5. 下发 applet 启动。
+传输层(1-3)对齐的是**公开的 Chromium 源码**，不再是黑盒私有协议——这是本关最大的降风险。
