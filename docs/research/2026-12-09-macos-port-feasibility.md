@@ -548,3 +548,31 @@ node name 片段。
 **下一步**：实现 mojo **node-channel / invitation / ports** 协议层——解析这条消息、按 invitation
 流程回 `ACCEPT_INVITEE`/`ACCEPT_INVITATION` 并建立 primary pipe，随后到 WMPF mojom 下发
 LaunchApplet。这几层是 mojo EDK 的核心协议，属多日/多周工作，但传输与通道层已完全打通。
+
+### 十一·补四：发送 ACCEPT_INVITEE；引擎首条 node 消息分帧待解（2026-12-12）
+
+拿到 M144 `node_channel.{h,cc}` + `channel.h` 的权威格式后，实现了 inviter 侧 `ACCEPT_INVITEE`
+发送（分层：channel_mac inline mach `'MOJO'` → `Channel::Header`(16B,num_header_bytes=16,
+type=NORMAL=1,num_handles=0) → `NodeChannel::Header`(8B,type u32=ACCEPT_INVITEE=0) →
+`AcceptInviteeData`(inviter_name 16 + token 16 + capabilities 8 = 40B)，num_bytes=64）。
+`mach_msg` 发送 `kr=0`。
+
+node 层枚举(非 Win)：ACCEPT_INVITEE=0, ACCEPT_INVITATION=1, ADD_BROKER_CLIENT=2,
+BROKER_CLIENT_ADDED=3, ACCEPT_BROKER_CLIENT=4, EVENT_MESSAGE=5, REQUEST_PORT_MERGE=6,
+REQUEST_INTRODUCTION=7, INTRODUCE=8, BROADCAST_EVENT=9, ACCEPT_PEER=10, BIND_BROKER_HOST=11。
+NodeName = 两个 u64(v1,v2)，裸 memcpy，小端。
+
+**结果**：引擎**未回** ACCEPT_INVITATION，仍只发它握手后那一条 116B `'MOJO'` 消息后静默
+（保持存活）。该消息 mach body 92B，每次仅 off20 的 4 字节随机、余固定，但按
+`Channel::Header`（num_bytes@0 / 带或不带 8B inline 长度前缀）的几种解读都**不自洽**
+（num_bytes 解出 0 或 80 对不上头长校验）。原始字节样本：
+`00 00 00 00 50 00 00 00  00 00 00 00 10 00 00 00  50 00 00 00 <rnd4>  01 00 00 00 18 00 01 00
+ 00*16  18 00 00 00 00..  08 00 00 00 30 00 00 00 00..  10 00 00 00 01 00 00 00 00..`
+（4 字节一组可读出 80,16,80,1,24/1,24,8,48,16,1 等值）。
+
+**推断/待办**：引擎首条消息可能带 **mac handle 扩展头**（`MachPortsExtraHeader`+`MachPortsEntry`，
+使 num_header_bytes>16）或走 **OOL（`'MOJ+'`）** 封装，或角色/顺序与标准 Chromium 不同。
+下一步须：(a) 写独立解析器按 `Channel::Header`+mac 扩展头严格解帧识别其 node type；
+(b) 据此补齐 node-channel/ports/introduction 协议并回正确应答，建立 primary pipe；
+(c) 再到 WMPF mojom 下发 LaunchApplet；(d) f27 门。这几层是 mojo EDK 核心协议重实现，
+属多日~多周工作。**传输层与通道握手已完全打通**，阻点转为纯协议对齐。

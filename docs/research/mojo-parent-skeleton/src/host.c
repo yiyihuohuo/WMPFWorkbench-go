@@ -150,9 +150,47 @@ int main(int argc, char **argv) {
     kr = mach_msg(&hs, MACH_SEND_MSG, sizeof hs, 0, MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
     fprintf(stderr, "[HOST] send handshake 'mjhs' -> kr=%d (to child recv port, reply via 0x%x)\n", kr, parent_recv);
 
-    // Receive the child's first mojo node-channel message on parent_recv.
+    // We are the inviter/broker: send ACCEPT_INVITEE first.
+    // channel_mac inline: [mach hdr][u64 len = Channel::Message num_bytes][Channel::Message].
+    // Channel::Message = [Header16][NodeHeader8][AcceptInviteeData40].
+    {
+        uint8_t cm[16 + 8 + 40]; memset(cm, 0, sizeof cm);
+        uint32_t num_bytes = sizeof cm;            // 64
+        // Channel::Message::Header
+        memcpy(cm + 0, &num_bytes, 4);             // num_bytes
+        uint16_t nhb = 16; memcpy(cm + 4, &nhb, 2);// num_header_bytes
+        uint16_t mt = 1;  memcpy(cm + 6, &mt, 2);  // message_type = NORMAL
+        uint16_t nh = 0;  memcpy(cm + 8, &nh, 2);  // num_handles
+        // NodeChannel::Header (type u32 + pad)
+        uint32_t ntype = 0; memcpy(cm + 16, &ntype, 4); // ACCEPT_INVITEE = 0
+        // AcceptInviteeData: inviter_name(16), token(16), capabilities(8)
+        uint64_t inviter_v1 = 0x1122334455667788ULL, inviter_v2 = 0x99aabbccddeeff00ULL;
+        uint64_t token_v1   = 0xdeadbeefcafef00dULL, token_v2   = 0x0123456789abcdefULL;
+        uint64_t caps = 0;
+        memcpy(cm + 24, &inviter_v1, 8); memcpy(cm + 32, &inviter_v2, 8);
+        memcpy(cm + 40, &token_v1, 8);   memcpy(cm + 48, &token_v2, 8);
+        memcpy(cm + 56, &caps, 8);
+
+        uint8_t out[24 /*not used*/]; (void)out;
+        size_t msgsz = sizeof(mach_msg_header_t) + 8 + sizeof cm;
+        msgsz = (msgsz + 3) & ~((size_t)3);
+        uint8_t *mbuf = calloc(1, msgsz);
+        mach_msg_header_t *mh = (mach_msg_header_t *)mbuf;
+        mh->msgh_bits = MACH_MSGH_BITS_REMOTE(MACH_MSG_TYPE_COPY_SEND);
+        mh->msgh_size = (mach_msg_size_t)msgsz;
+        mh->msgh_remote_port = send_port;
+        mh->msgh_id = 0x4d4f4a4f; // 'MOJO' inline
+        uint64_t len64 = num_bytes;
+        memcpy(mbuf + sizeof(mach_msg_header_t), &len64, 8);
+        memcpy(mbuf + sizeof(mach_msg_header_t) + 8, cm, sizeof cm);
+        kr = mach_msg(mh, MACH_SEND_MSG, (mach_msg_size_t)msgsz, 0, MACH_PORT_NULL,
+                      MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+        fprintf(stderr, "[HOST] sent ACCEPT_INVITEE -> kr=%d\n", kr);
+    }
+
+    // Receive the child's mojo node-channel messages on parent_recv.
     struct { mach_msg_header_t hdr; uint8_t payload[16384]; } m;
-    for (int iter = 0; iter < 3; iter++) {
+    for (int iter = 0; iter < 4; iter++) {
         memset(&m, 0, sizeof m);
         kr = mach_msg(&m.hdr, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof m,
                       parent_recv, 6000, MACH_PORT_NULL);
