@@ -503,7 +503,7 @@ bootstrap_look_up(name = 5A4RE8SF68.com.tencent.xinWeChat.MachPortRendezvousServ
 - 父端以 `bootstrap_check_in` 注册 `…MachPortRendezvousServer.<自身pid>` **成功(kr=0)**；
 - `posix_spawn` 完整 bundle 的引擎后，子进程 `bootstrap_look_up` 该名 **成功(kr=0)**，
   连上我方 server port；
-- 子进程随即发来 rendezvous 请求：`msgh_id=0x6D6A7636`，纯 header(24B)+ 回复端口，无 payload，
+- 子进程随即发来 rendezvous 请求：`msgh_id=0x6D727A76`，纯 header(24B)+ 回复端口，无 payload，
   然后阻塞等回复(我方未实现回复 → 子进程存活到被我们 SIGKILL，status=0x9)。
 
 **关键更正**：服务名用的是**父进程 pid**（子进程以 `getppid()` 计算），无需挂起-取 pid-再注册。
@@ -593,61 +593,31 @@ inline mach body 实际布局是 **`[u32 desc_count][u64 data_num_bytes][Channel
 node/ports。** 之前的 ACCEPT_INVITEE / node_channel 路线用错了协议层。角色也吻合：ipcz 中
 **非 broker 方（子进程）主动先发连接消息**，正是观察到的“握手后立刻发一条 80B”。
 
-引擎首条消息（Channel::Message 80B，位于 body+12）原始字节：
-`10 00 00 00  50 00 00 00  <rnd4>  01 00 00 00  18 00 01 00  00*16  18 00 00 00 00 00 00 00
- 00 00 00 00  08 00 00 00  30 00 00 00 00 00 00 00  10 00 00 00  01 00 00 00  00..`
-疑为 ipcz `ConnectFromNonBrokerToBroker`（含 protocol_version / num_initial_portals /
-driver object 引用等）。
+### 十一·补六：引擎首条 ipcz 消息解码（2026-12-12，按实测修订）
 
-**下一步（协议重定向到 ipcz）**：取 `third_party/ipcz` 的 MessageHeader 与
-node connect 消息（ConnectFromBrokerToNonBroker / ConnectFromNonBrokerToBroker）定义，
-解析此 80B、回正确的 broker→non-broker 连接消息，建立 ipcz NodeLink 与初始 portal，
-再到 WMPF mojom。ipcz 是独立且庞大的 IPC 协议，工作量不亚于 node/ports。
+首条 `ConnectFromNonBrokerToBroker` 共 80 字节，含 16 字节通道头和 64 字节 ipcz 消息。
+下表以通道头为起点，数组偏移以 ipcz 消息为起点。复现样本见 `tests/ipcz_test.c`。
 
-### 十一·补六：引擎首条 ipcz 消息已解码 = ConnectFromNonBrokerToBroker（2026-12-12）
-
-取 `third_party/ipcz/src/ipcz/{message.h,node_messages.h,node_connector.cc}`（tag 144）后，
-把那 80B（Channel::Message，位于 mach body+12）解码成功。参数区完全自洽：
-
-| cm 偏移 | 字节 | 含义 |
+| 通道内偏移 | 字段 | 实测值 |
 |---|---|---|
-| +36 | 18 00 00 00 | StructHeader.size = 24 |
-| +40 | 00 00 00 00 | StructHeader.padding = 0 |
-| +44 | 00 00 00 00 | V0.protocol_version = 0（= ipcz kProtocolVersion）|
-| +48 | 08 00 00 00 | V0.num_initial_portals = 8 |
-| +52 | 30 00 00 00 | V1.features = 偏移 48（指向数组）|
-| +56 | 00 00 00 00 | V1.padding |
-| +60 | 10 00 00 00 | ArrayHeader.num_bytes = 16 |
-| +64 | 01 00 00 00 | ArrayHeader.num_elements = 1 |
-| +68 | 00..(8B) | Features::Bitfield 元素 = 0 |
-
-→ 确认是 ipcz **`ConnectFromNonBrokerToBroker`（message_id=1）**，非 broker 子进程主动发出。
-ipcz 消息基址在 cm+12（features 偏移 48 = cm60−cm12 反推），MessageHeader 24 字节
-（其 size/version/message_id 三元组落在 cm+16：`18 00 01 00` = size24/ver0/**id1**），
-其前 cm[0..11](`10 00 00 00 50 00 00 00 <rnd4>`)是 mojo channel.cc 的 ipcz Channel 级封头
-（头长16/总长80/序号）。引擎的 ipcz 快照头部 micro-layout 与 144 源码略有出入，但参数语义一致。
+| +0 / +2 / +4 | 头长 / 句柄数 / 总长 | 16 / 0 / 80 |
+| +8 | creation_timeticks_us | 64 位时间戳 |
+| +16 / +17 / +18 | MessageHeader.size / version / message_id | 24 / 0 / 1 |
+| +40 / +44 | StructHeader.size / padding | 24 / 0 |
+| +48 / +52 | protocol_version / num_initial_portals | 0 / 8 |
+| +56 | features | 48，指向通道内 +64 |
+| +64 / +68 | ArrayHeader.num_bytes / num_elements | 16 / 1 |
+| +72 | feature_bits | 64 位特性字 |
 
 ipcz node 消息 id 表：0=ConnectFromBrokerToNonBroker, 1=ConnectFromNonBrokerToBroker,
 7=ConnectFromBrokerToBroker, 10/11/12=Request/Accept/RejectIntroduction, 20=AcceptParcel …
 
-**下一步（难点所在）**：回 **`ConnectFromBrokerToNonBroker`(id=0)**——它必须携带
-`broker_name`+`receiver_name`（两个 16B NodeName）、protocol_version、num_initial_portals，
-以及一个 **shared-memory driver object（link memory buffer）作为 `buffer` 字段**。这意味着要
-实现 ipcz 的 driver object 序列化 + 初始 link-memory 共享缓冲（mac 上为 mach 内存端口）+
-初始 portal。这是 ipcz 协议的实质重实现，多日~多周。传输/通道/首消息解码均已打通。
+### 十一·补七：ipcz 封帧、结构与缓冲初始化（2026-12-12，按实测修订）
 
-### 十一·补七：ipcz 封帧/结构/缓冲初始化 全部定稿（2026-12-12）
-
-构造 `ConnectFromBrokerToNonBroker` 所需的权威格式已集齐（M144 源码）：
-
-**Channel 层（mojo/core/channel.cc `IpczMessage`）**：ipcz 消息 = `IpczHeader` + ipcz bytes，
-无第二层头。macOS 上 `SupportsMultipleNotifiers()`=false → 不写 experimental_v3，那 4 个“随机”
-字节是未初始化的 v2 时间戳/填充，接收方忽略，broker 可填 0。
-- `IpczHeader`：`size`(u32,=16=sizeof(IpczHeader)) @0；`num_bytes`(u32,含头) @4；`num_handles`(u16)；
-  v2.creation_timeticks_us 等（mac 忽略）。接收校验 `size>=kMinIpczHeaderSize` 且 `num_bytes>=size`。
-  payload（ipcz MessageHeader 起点）在 offset = sizeof(IpczHeader)=16。
-  → 之前观察到 cm[0]=16、cm[4]=80 完全吻合（80=16头+64 ipcz）。
-- handles 不写进 buffer，仅计入 `num_handles`；复杂 mach 封装（端口描述符）在 channel_mac.cc 决定（待取）。
+**Channel 层**：[M144 channel.h](https://github.com/chromium/chromium/blob/144.0.7559.236/mojo/core/channel.h)
+定义的 `IpczHeader` 为 `u16 size`、`u16 num_handles`、`u32 num_bytes`、`i64 creation_timeticks_us`。
+旧笔记把前两个字段合并成了一个 u32，只有零句柄时看起来一致。回包第一组字节为
+`10 00 01 00`。句柄通过 Mach 描述符传递，无额外的 macOS 扩展头。
 
 **ipcz 线结构（third_party/ipcz/src/ipcz/message.h，#pragma pack(1)）**：
 - `MessageHeader`(=MessageHeaderV0, sizeof=24)：size u8@0, version u8@1, message_id u8@2,
@@ -670,7 +640,145 @@ ipcz node 消息 id 表：0=ConnectFromBrokerToNonBroker, 1=ConnectFromNonBroker
 - driver object（shared_buffer.cc）：`BufferHeader`(32)：size=32@0, buffer_size=131072@4,
   mode=kUnsafe=2@8, padding@12, guid_low@16, guid_high@24；mac 上序列化带 1 个 mach send right。
 
-**仍需（下次先取）**：`channel_mac.cc` 的 `WriteNextIpczMessage`/复杂消息——ipcz handle→
-mach 端口描述符 + 是否带 mac 扩展头；`block_allocator.h` 的 `last_block_index()`/BlockHeader；
-各 BlockAllocator 区的 block_size 与 num_blocks（由 PrimaryBuffer 各 mem_for_* 数组尺寸推出）。
-集齐后即可实现并发送 ConnectFromBrokerToNonBroker（complex mach 消息，1 端口描述符=128KiB 共享内存）。
+### 十一·补八：真实引擎接受 broker 回包并发送 NodeLink 消息（2026-12-12）
+
+[父端骨架](mojo-parent-skeleton/README.md) 已完成一次性握手。实验中用测试副本和独立数据目录，
+不加载探针。按 [channel_mac.cc](https://github.com/chromium/chromium/blob/144.0.7559.236/mojo/core/channel_mac.cc)
+构造 `MOJO` 复杂消息，含 28 字节 Mach 基头、12 字节端口描述符、8 字节长度、184 字节通道帧。
+共享内存使用一个 `MOVE_SEND` 端口。根据
+[node_link_memory.cc](https://github.com/chromium/chromium/blob/144.0.7559.236/third_party/ipcz/src/ipcz/node_link_memory.cc)
+在 256 字节保留头和 12 个 64 字节初始状态之后，依次设置 64×1484、256×9、512×8、
+1024×4、2048×4、4096×4 六个分配区。
+
+`ConnectFromBrokerToNonBroker` 的 ipcz 部分共 168 字节。以 MessageHeader 为基址，
+参数区在 +24，features 在 +88，driver object 表在 +104，数据数组在 +120。
+数据数组含 40 字节内容，前 8 字节是
+[Transport 的 ObjectHeader](https://github.com/chromium/chromium/blob/144.0.7559.236/mojo/core/ipcz_driver/transport.cc)
+（size=8、type=1），后 32 字节是 BufferHeader。
+
+**实测结果**：父端按首包声明的 8 个 portal 回复，收到序号 0 至 14 的后续帧。
+前两条为 `ReferNonBroker`（各带一个端口，分别请求 3、4 个 portal），接着是 13 条
+`AcceptParcel`，涉及 sublink 1 和 12。这里的 15 条是主动观察上限。
+[Mojo invitation.cc](https://github.com/chromium/chromium/blob/144.0.7559.236/mojo/core/ipcz_driver/invitation.cc)
+保留 portal 0 供内部服务使用，应用附件从 1 开始。仅凭子链路编号暂不能确定 WMPF 方法。
+父端尚未接管转介端口、维护路由或发送应用层初始化消息。
+
+### 十一·补九：两个 Helper 转介完成，主接口 QueryVersion 往返成功（2026-12-12）
+
+**本机测试环境**。早期测试副本只对主程序做了开发签名。普通 Helper 与 GPU Helper 仍要求
+继承沙盒，在系统初始化时退出，主端仍能发出转介请求。改用临时完整副本，主程序和这两个
+Helper 均使用独立开发签名，并使用空数据目录。当前工作目录需允许创建 `log/`。
+运行期间仍能看到 crashpad 和 sandbox extension 警告，本次没有测试崩溃上报或沙盒文件访问。
+
+**转介流程**。按 Chromium M144 的
+[NodeConnectorForBrokerReferral](https://github.com/chromium/chromium/blob/144.0.7559.236/third_party/ipcz/src/ipcz/node_connector.cc)
+及 [node_messages.h](https://github.com/chromium/chromium/blob/144.0.7559.236/third_party/ipcz/src/ipcz/node_messages.h)
+实现。主通道与 Helper 通道放在同一个 Mach port set 内，独立维护收包序号。
+
+1. 从 `ReferNonBroker`（id 2）接管一个发送权，发 `mjhs`，等待 Helper 的
+   `ConnectToReferredBroker`（id 3）。超时向主引擎回 `NonBrokerReferralRejected`（id 6）。
+2. 给 Helper 发 `ConnectToReferredNonBroker`（id 4，312 字节通道帧），依次传入
+   broker 链路内存、直连端口接收权、直连链路内存。
+3. 再给主引擎发 `NonBrokerReferralAccepted`（id 5，208 字节），传入直连端口发送权及同一份
+   直连内存。两端共享新节点名称和直连内存 GUID。broker 链路内存独立。
+4. 一次实测两组 portal 数为 3/8 和 4/8。直连内存中 `next_sublink` 从 12 增至 174 和 73，
+   表明两条直连链路都在分配子链路。数值是观察时的快照。
+
+**主接口往返**。依据
+[Mojo 接口控制定义](https://github.com/chromium/chromium/blob/144.0.7559.236/mojo/public/interfaces/bindings/interface_control_messages.mojom)
+和 [消息头布局](https://github.com/chromium/chromium/blob/144.0.7559.236/mojo/public/cpp/bindings/lib/message_internal.h)，
+`--query-version` 在 sublink 1、interface 0 上发送 `Run(QueryVersion)`。
+使用 64 字节内联 Mojo 请求，返回 96 字节消息，方法为 `0xffffffff`，flags=2，
+请求号 65537 与发出时一致，接口版本为 0。主引擎共发来 53 条握手后消息，两个转介均成功。
+这一步验证了应用管道双向可用，尚未确认 WMPF 方法语义。
+
+| sublink | 方法 | 观察结果 |
+|---|---|---|
+| 1 | `0x4b3dfb94` | 内联 64 字节，要求响应，request=1 |
+| 1 | `0x43f1d568` | 内联 64 字节，要求响应，request=2 |
+| 1 | `0x7c3bfdc0` | 传入一个 RouterDescriptor，new_sublink=12 |
+| 12 | 未解析 | 首个 parcel 又传入子链路 14 |
+
+下一步需要确认前两条业务请求的接口定义和响应结构，并处理交付的路由。当前只记录元数据，
+没有根据方法编号猜测业务响应，也没有验证小程序启动。
+
+
+### 十一·补十：WeChatBrowser 只有两条单向方法（2026-12-12）
+
+x86_64 切片里，`applet.mojom.WeChatBrowser` 的服务端分发在 `0x65fc650`。
+它只识别两个方法序号，并且拒绝消息头版本 0 和 1。版本 2 及以上才继续，
+载荷相对指针位于消息头偏移 32。
+
+| 序号 | 方向 | 参数 |
+|---|---|---|
+| `0x44405922` | 单向 | 40 字节。偏移 8 是 `int32`，偏移 16 是字符串相对指针，偏移 24 的 16 字节 union 首 dword 为 0 时表示没有 union |
+| `0x332c0fd9` | 单向 | 同样 40 字节。字符串在偏移 8，`int32` 在偏移 16，union 仍在偏移 24 |
+
+`0x44405922` 的代理函数是 `0x65fc250`。`wechat_browser_host_impl.cc` 里的
+`AddTab` 和 `AfterProcessLaunched` 都会调用它，整型值和字符串来自各自的调用参数，
+代理本身没有常量 appid。`0x332c0fd9` 的代理在 `0x65fc450`。
+两条都调用 `0x1b5b0` 发送，不分配响应回调。
+
+`applet_manager_v3.cc` 的 `LaunchApplet` 位于 `0xad21130`。它记录 `app_id` 和
+`launch_config` 后把任务交给 task runner，没有直接落到上述两个序号。
+因此这两条已确认的线格式还不能当作启动调用发出。
+
+父端的 `ipcz_wechat_notify` 按上面的 `0x44405922` 布局编码版本 2 消息，
+空字符串和带字符串两种形式都有离线测试。`--bind-browser` 仍停在
+`QueryVersion` 成功，不会发送这条业务消息。HostInterface 的 `0x7c3bfdc0`
+以及它带出的 `flue.mojom.GeolocationHost` 管道也仍未处理。
+
+
+### 十一·补十一：LaunchApplet 停在空的 runtime proxy（2026-12-12）
+
+`WmpfBrowsingService` 的构造函数在 `0xad2d470`，对象虚表是 `0xd0b39a0`。
+`IAppletManagerV3::LaunchApplet`（`0xad21130`）把实际工作投递到 `0xad1e720`。
+那里读取单例偏移 `0x40` 的 runtime proxy。指针为空时只留下 `runtime proxy is null`，函数返回。
+
+runtime proxy 由 `InitializeInternal`（`0xad36920`）创建。它的 handler 参数为空时留下
+`s_handler is null`，不会创建对象。创建路径分配 `0x148` 字节，构造函数是 `0xad41980`，
+旧对象的析构是 `0xad41f60`。`InitilizeAppletCore`（`0xad374f0`，二进制里的拼写）
+把 `InitializeInternal` 投递到 task runner。
+
+调用 `InitilizeAppletCore` 的两处都在 `applet_host_impl.cc`。
+`AfterProcessLaunched` 位于 `0xad3ad30`，`LaunchAppletStandalone` 位于 `0xad3b270`。
+同一虚表 `0xd0b36c0` 上还能看到 `CloseApplet`、`SetJsApiHandler`、`SetAppletEventHandler`、
+`SendJsApiOrEventResponse`、`CallAppletCommand`、`SendAppletEvent` 和 `SendAppletEventNoCallback`。
+这些是进程内的 `IAppletManagerV3` 方法，不是已经编码的两条 `WeChatBrowser` 单向消息。
+
+`runtime_impl.cc` 收到名称为 `applet.mojom.WeChatBrowser` 的绑定请求后调用 `0x62656d0`，
+日志文本是 `bind interface success`。现有的 `--bind-browser` 能到达这一步。
+它还没有调用 `InitilizeAppletCore`，因此 runtime proxy 仍为空，`LaunchApplet` 不会继续。
+在确认进入 `0xad3ad30` 或 `0xad3b270` 的 Mojo 消息之前，父端继续不发送 `0x44405922`。
+
+### 十一·补八：IpczHeader 确认；引擎 ipcz 结构与上游 144 有实差（阻点转向反汇编）（2026-12-12）
+
+`channel.h` 的 `IpczHeader`（#pragma pack(1), 16B, macOS）：
+`uint16 size@0 | uint16 num_handles@2 | uint32 num_bytes@4 | int64 v2.creation_timeticks_us@8`。
+`kMinIpczHeaderSize=offsetof(v2)=8`；experimental_v3 仅 Android/Linux-fuzz，mac 无。
+→ 解析器核对子进程消息**完美吻合**：size=16, num_handles=0, num_bytes=80, v2=时间戳。
+
+带 handle 的发送（channel_mac.cc `SendMessageLocked`）：handles 非空 → `MACH_MSGH_BITS_COMPLEX`，
+msgh_id 仍 `'MOJO'`（除非总长≥一页才 `'MOJ+'` OOL）。布局顺序：
+`mach_header | mach_body(desc_count=N) | N×port_descriptor | u64 data_num_bytes | payload`。
+每个 handle：`type=MACH_MSG_PORT_DESCRIPTOR`，send right → `disposition=MACH_MSG_TYPE_MOVE_SEND`
+（发送方交出该权；接收方只认 MOVE_SEND，COPY_SEND 会被拒）。ipcz 路径**不写** MachPortsExtraHeader，
+handle 纯以端口描述符承载，数量由 IpczHeader.num_handles 指明。接收方校验
+`COMPLEX 置位 ⟺ desc_count>0`。
+
+BlockAllocator（block_allocator.{h,cc}）：`num_blocks=R/B`，`last_block_index=num_blocks-1`，
+BlockHeader{u16 version; i16 next}(4)。`InitializeRegion()` = 全区清零 + 仅把末块头写
+`SetNextFreeBlock(0)`（next 相对值 = 0-index-1 = -(last+1)，解析为绝对 0=链尾哨兵）。block0 为链头不分配。
+各区 num_blocks：64B→1484, 256B→9, 512B→8, 1024B→4, 2048B→4, 4096B→4。
+
+**阻点结论（关键）**：解出子进程 ConnectFromNonBrokerToBroker 的 ipcz MessageHeader
+（size=24/ver0/id1/doda=0）后，紧跟的字节**与上游 params 布局对不齐**——本应为 0 的
+`reserved1`(header+20) 处落着 `0x18=24`（= 下一层 StructHeader.size），且按 20B/24B 两种 header
+解出的 protocol_version/num_initial_portals 都不合理（8 / 48）。**即 WeChat 引擎自带的 ipcz 快照
+与 Chromium 144 上游源码的结构存在实差（约 4 字节错位）。** 照上游手工打包的
+ConnectFromBrokerToNonBroker 会 offset 错位被引擎拒收。
+
+→ **下一步必须换手段**：反汇编引擎的 libappextld / WeChatAppEx Framework 内 ipcz 的
+MessageHeader 读写与 Connect 处理，拿到引擎真实结构；或抓多条字段已知的样本三角定位。
+此后才能发 ConnectFromBrokerToNonBroker 建 NodeLink，再 WMPF mojom，再 f27。
+传输/通道/IpczHeader/首消息识别均已确证；纯源码推进到此为止。

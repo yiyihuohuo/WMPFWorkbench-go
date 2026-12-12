@@ -214,18 +214,31 @@ int main(int argc, char **argv) {
             fprintf(stderr, "       [frame] desc_count=%u data_num_bytes=%llu\n",
                     desc_count, (unsigned long long)dlen);
             if (dlen >= 16 && 12 + dlen <= n) {
-                // Channel::Message::Header
-                uint32_t cm_num_bytes; memcpy(&cm_num_bytes, cm + 0, 4);
-                uint16_t cm_nhb, cm_mt, cm_nh;
-                memcpy(&cm_nhb, cm + 4, 2); memcpy(&cm_mt, cm + 6, 2); memcpy(&cm_nh, cm + 8, 2);
-                fprintf(stderr, "       [Channel::Header] num_bytes=%u num_header_bytes=%u message_type=%u num_handles=%u\n",
-                        cm_num_bytes, cm_nhb, cm_mt, cm_nh);
-                if (cm_nhb >= 16 && cm_nhb <= dlen) {
-                    uint8_t *pl = cm + cm_nhb; // mojo payload
-                    uint32_t node_type; memcpy(&node_type, pl + 0, 4);
-                    fprintf(stderr, "       [payload@+%u] first u32 (node type?)=%u; payload hex:", cm_nhb, node_type);
-                    unsigned pn = (unsigned)(dlen - cm_nhb);
-                    for (unsigned i = 0; i < pn && i < 96; i++) fprintf(stderr, " %02x", pl[i]);
+                // ipcz path: Channel::Message begins with IpczHeader (16B):
+                //   uint16 size@0, uint16 num_handles@2, uint32 num_bytes@4,
+                //   int64 v2.creation_timeticks_us@8.
+                uint16_t ih_size, ih_nh; uint32_t ih_nb;
+                memcpy(&ih_size, cm + 0, 2); memcpy(&ih_nh, cm + 2, 2); memcpy(&ih_nb, cm + 4, 4);
+                fprintf(stderr, "       [IpczHeader] size=%u num_handles=%u num_bytes=%u\n",
+                        ih_size, ih_nh, ih_nb);
+                if (ih_size == 16 && ih_nb <= dlen) {
+                    // ipcz MessageHeader at cm+16:
+                    //   u8 size@0, u8 version@1, u8 message_id@2, reserved0[5],
+                    //   SequenceNumber@8, u32 driver_object_data_array@16, u32 reserved1@20.
+                    uint8_t *mh = cm + 16;
+                    uint8_t mh_size = mh[0], mh_ver = mh[1], mh_id = mh[2];
+                    uint32_t mh_doda; memcpy(&mh_doda, mh + 16, 4);
+                    const char *name = mh_id==0?"ConnectFromBrokerToNonBroker":
+                                       mh_id==1?"ConnectFromNonBrokerToBroker":
+                                       mh_id==7?"ConnectFromBrokerToBroker":"?";
+                    fprintf(stderr, "       [ipcz MessageHeader] size=%u version=%u message_id=%u(%s) driver_object_data_array=%u\n",
+                            mh_size, mh_ver, mh_id, name, mh_doda);
+                    // NOTE: engine's params begin at mh+20 (observed), not mh+24 as
+                    // upstream M144 sizeof(MessageHeader) implies: the engine's ipcz
+                    // snapshot differs by ~4 bytes. Dump from mh+16 so we can realign.
+                    fprintf(stderr, "       [ipcz body hex from mh]:");
+                    unsigned pn = (unsigned)(ih_nb - 16);
+                    for (unsigned i = 0; i < pn && i < 96; i++) fprintf(stderr, " %02x", mh[i]);
                     fprintf(stderr, "\n");
                 }
             }
