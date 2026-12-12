@@ -848,3 +848,18 @@ mem_v2），可作为理解材料保留。
    → host_launch（SDK 内部走 base/process/launch_mac.cc LaunchProcess 直接 spawn 引擎）→
    host_connect_named → host_request_v2（JSON WMPF 操作，如 LaunchApplet）。
 4. 剩 f27 门与具体 WMPF 请求语义；但**协议层交给官方 SDK，不再手写 ipcz/mojom**，可行性高。
+
+### 十一·补十一：Stage 1 — dlopen harness，20 个 host 符号全部解析（2026-12-12）
+
+写了 `sdkharness.c`：`dlopen("…/Contents/Frameworks/libmojo_sdk.dylib", RTLD_NOW|RTLD_LOCAL)`
+并 `dlsym` 全部 20 个 `mojo_sdk_*`。结果：**库独立加载成功，20 个符号 0 缺失**。
+→ 证明官方 host SDK 可从自有进程直接驱动，无需引擎内环境。
+
+prepare_named 入口细节：`mojo_sdk_host_prepare_named(x0, Sized* x1)` 中 x0 首字节须非 0
+（疑为非空 C 串=命名通道名/前缀，如 com.tencent.xinWeChat），x1 为 size≥0x20 版本化参数；
+内部先调公共 setup `0x4f28`。runtime_connect 的 config 结构：size≥0x20、最多 0x28(40)B、
+偏移 16 与 32 处当前须为 0（前向兼容），随后分配 0x1c8(456)B 的 runtime handle 对象。
+
+**下一步（Stage 2）**：反汇 prepare_named/0x4f28 补出 handle 创建与参数语义 → 调
+prepare_named 取 named_channel_argument → spawn 引擎 → connect_named → host_launch。
+用子进程/信号保护迭代（错误参数可能崩，但可快速逼近正确调用约定）。
