@@ -1129,3 +1129,23 @@ send right 经 complex 消息 descriptor 传给引擎）。发出后引擎应建
 
 **结论**：传输层（rendezvous + channel_mac）已被证明可行且在运行；但"真正拉起小程序"仍需一段
 谨慎的多回合构建（ipcz NodeLink 握手 → 加密/登录 → LaunchApplet）。不臆造字节、不伪称跑通。
+
+### 十一·补二十四：发出 broker 应答 + 硬约束——引擎 ipcz 校验静默，无法经验迭代（2026-12-13）
+
+host.c 新增 `send_broker_connect()`：建 128KiB NodeLinkMemory（next_buffer_id=1@0、
+next_sublink_id=12@8）→ `mach_make_memory_entry_64` 取 send right → 构造
+`ConnectFromBrokerToNonBroker`(id=0)（IpczHeader num_handles=1 + MessageHeader + params
+{broker_name/receiver_name/protocol_version=8/num_initial_portals=1} + DriverObjectData +
+BufferHeader）→ 作为 complex 消息（body.descriptor_count=1 + port descriptor + u64 len + data）
+发到 send_port。发送 `kr=0`（引擎未因此崩，说明 mach 层/channel_mac 帧格式正确）。
+
+**但引擎无任何后续消息**（parent_recv[1] 超时），且开 `--enable-logging=stderr
+--vmodule=*ipcz*=3,...` 后引擎**不打印任何 mojo/ipcz/node 日志** —— release 构建的 ipcz 校验走
+`DVLOG`，编译期裁剪，**非法握手消息被完全静默丢弃**。
+
+**硬约束（方法论结论）**：不能用"发错→看报错"经验迭代 ipcz 握手；`ConnectFromBrokerToNonBroker`
+的字节必须**一次性精确正确**（含 NodeLinkMemory 的 BlockAllocator 初始化与 portal 路由）。因此下一步
+必须从**权威布局来源**还原，而非试错：反汇引擎（或 SDK）的 ipcz 节点消息**元数据表**（每消息的
+`kVersions`/param {offset,size} 描述）与 `ConnectFromBrokerToNonBroker` 反序列化路径，拿到精确字段表
+后再构造。对已解码的 NonBrokerToBroker（params 24B：字段 0/8/48 + 偏移指向 {ArrayHeader 16B, 1 elem}）
+做交叉校正。此为较大工作量的纯静态 RE，需多回合。

@@ -12,8 +12,10 @@
 #include <signal.h>
 #include <spawn.h>
 #include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include <servers/bootstrap.h>
 #include <sys/wait.h>
+#include <stdint.h>
 
 extern char **environ;
 
@@ -26,6 +28,121 @@ static const char *TEAM_BUNDLE = "5A4RE8SF68.com.tencent.xinWeChat";
 // name must match --bundle-id. (The SDK path defaulted to com.tencent.flue.WeChatAppEx
 // only because it spawned the engine WITHOUT a --bundle-id arg.)
 static const char *RZV_BUNDLE = "5A4RE8SF68.com.tencent.xinWeChat";
+
+// ---------------------------------------------------------------------------
+// ipcz broker reply: ConnectFromBrokerToNonBroker (message_id=0).
+// First calibrated attempt against the engine's MemV2 layout (see research doc
+// 补二十二). We create a 128KiB NodeLinkMemory primary buffer, pass it as the one
+// driver object (a shared-memory mach send right carried as a complex-message port
+// descriptor), and serialize the ipcz message. Observe the engine's behaviour
+// (advances / sends more / stays alive / spawns) to iterate the exact layout.
+static int send_broker_connect(mach_port_t send_port) {
+    kern_return_t kr;
+    // 1) 128KiB NodeLinkMemory primary buffer.
+    const mach_vm_size_t BUFSZ = 128 * 1024;
+    mach_vm_address_t region = 0;
+    kr = mach_vm_allocate(mach_task_self(), &region, BUFSZ, VM_FLAGS_ANYWHERE);
+    if (kr != KERN_SUCCESS) { fprintf(stderr, "[HOST] vm_allocate buf -> kr=%d\n", kr); return -1; }
+    uint8_t *mem = (uint8_t *)(uintptr_t)region;
+    memset(mem, 0, BUFSZ);
+    // NodeLinkMemory header (observed init): next_buffer_id=1@0, next_sublink_id=12@8.
+    uint64_t next_buffer_id = 1, next_sublink_id = 12;
+    memcpy(mem + 0, &next_buffer_id, 8);
+    memcpy(mem + 8, &next_sublink_id, 8);
+    // (BlockAllocator regions left zeroed for this first attempt.)
+
+    // 2) Memory entry (send right) the engine can map.
+    mach_port_t mem_entry = MACH_PORT_NULL;
+    memory_object_size_t entry_size = BUFSZ;
+    kr = mach_make_memory_entry_64(mach_task_self(), &entry_size, region,
+                                   VM_PROT_READ | VM_PROT_WRITE, &mem_entry, MACH_PORT_NULL);
+    if (kr != KERN_SUCCESS) { fprintf(stderr, "[HOST] make_memory_entry -> kr=%d\n", kr); return -1; }
+    fprintf(stderr, "[HOST] NodeLinkMemory 128KiB entry=0x%x size=%llu\n", mem_entry,
+            (unsigned long long)entry_size);
+
+    // 3) Serialize the ipcz Channel::Message.
+    //   [IpczHeader 16][MessageHeader 24][params ...][ArrayHeader+DriverObjectData][BufferHeader 32]
+    uint8_t cm[256]; memset(cm, 0, sizeof cm);
+    // params (ConnectFromBrokerToNonBroker): StructHeader{size,ver} + broker_name(16)
+    //   + receiver_name(16) + protocol_version(4) + num_initial_portals(4).
+    size_t P = 24;                       // params begin at cm+16(IpczHeader)+24(MsgHeader) = cm+40
+    size_t params_off = 16 + 24;
+    uint8_t *p = cm + params_off;
+    uint32_t struct_size = 8 + 16 + 16 + 4 + 4;  // =48
+    memcpy(p + 0, &struct_size, 4);              // StructHeader.size
+    // version/padding @+4 = 0
+    uint64_t broker_hi = 0x1111111111111111ULL, broker_lo = 0x2222222222222222ULL;
+    uint64_t recv_hi   = 0x3333333333333333ULL, recv_lo   = 0x4444444444444444ULL;
+    memcpy(p + 8,  &broker_hi, 8); memcpy(p + 16, &broker_lo, 8);
+    memcpy(p + 24, &recv_hi, 8);   memcpy(p + 32, &recv_lo, 8);
+    uint32_t protocol_version = 8, num_initial_portals = 1;
+    memcpy(p + 40, &protocol_version, 4);
+    memcpy(p + 44, &num_initial_portals, 4);
+    size_t after_params = params_off + struct_size;   // cm offset after the versioned struct
+
+    // DriverObjectData array: ArrayHeader{num_bytes, num_elements=1} + one 8B entry.
+    size_t doda_arr_off = after_params;
+    uint32_t doda_num_bytes = 8 /*ArrayHeader*/ + 8 /*one entry*/;
+    uint32_t doda_num_elems = 1;
+    memcpy(cm + doda_arr_off + 0, &doda_num_bytes, 4);
+    memcpy(cm + doda_arr_off + 4, &doda_num_elems, 4);
+    size_t doda_entry_off = doda_arr_off + 8;
+    // DriverObjectData{u32 driver_data_array; u16 first_driver_handle; u16 num_driver_handles}
+    size_t bufhdr_arr_off = doda_entry_off + 8;        // where the driver's data array lives
+    uint32_t driver_data_array = (uint32_t)(bufhdr_arr_off - 16); // offset from MessageHeader start
+    uint16_t first_handle = 0, num_handles_dod = 1;
+    memcpy(cm + doda_entry_off + 0, &driver_data_array, 4);
+    memcpy(cm + doda_entry_off + 4, &first_handle, 2);
+    memcpy(cm + doda_entry_off + 6, &num_handles_dod, 2);
+    // driver object inline data: ArrayHeader{num_bytes=8+32,elems=32} + BufferHeader(32B).
+    uint32_t bh_arr_bytes = 8 + 32; uint32_t bh_elems = 32;
+    memcpy(cm + bufhdr_arr_off + 0, &bh_arr_bytes, 4);
+    memcpy(cm + bufhdr_arr_off + 4, &bh_elems, 4);
+    size_t bufhdr_off = bufhdr_arr_off + 8;
+    // BufferHeader (mojo ipcz_driver SharedBuffer): size + guid + mode. Minimal: size field.
+    uint32_t bh_size = 32; memcpy(cm + bufhdr_off + 0, &bh_size, 4);
+    uint32_t bh_bufbytes = (uint32_t)BUFSZ; memcpy(cm + bufhdr_off + 8, &bh_bufbytes, 4);
+    size_t cm_end = bufhdr_off + 32;
+
+    // MessageHeader @cm+16
+    uint8_t *mh = cm + 16;
+    mh[0] = 24; mh[1] = 0; mh[2] = 0;                 // size, version, message_id=0
+    uint32_t doda = (uint32_t)(doda_arr_off - 16);    // offset (from MsgHeader) to DODarray
+    memcpy(mh + 16, &doda, 4);
+    // IpczHeader @cm+0
+    uint16_t ih_size = 16, ih_nh = 1; uint32_t ih_nb = (uint32_t)cm_end;
+    memcpy(cm + 0, &ih_size, 2); memcpy(cm + 2, &ih_nh, 2); memcpy(cm + 4, &ih_nb, 4);
+    // v2 timestamp @cm+8 left 0.
+
+    // 4) Mach complex message: header + body{desc_count=1} + port descriptor +
+    //    u64 data_num_bytes + Channel::Message.
+    size_t body_off = sizeof(mach_msg_header_t);
+    size_t desc_off = body_off + sizeof(mach_msg_body_t);
+    size_t len_off  = desc_off + sizeof(mach_msg_port_descriptor_t);
+    size_t data_off = len_off + sizeof(uint64_t);
+    size_t msgsz = (data_off + cm_end + 3) & ~((size_t)3);
+    uint8_t *mbuf = calloc(1, msgsz);
+    mach_msg_header_t *h = (mach_msg_header_t *)mbuf;
+    h->msgh_bits = MACH_MSGH_BITS_REMOTE(MACH_MSG_TYPE_COPY_SEND) | MACH_MSGH_BITS_COMPLEX;
+    h->msgh_size = (mach_msg_size_t)msgsz;
+    h->msgh_remote_port = send_port;
+    h->msgh_id = 0x4d4f4a4f; // 'MOJO'
+    mach_msg_body_t *body = (mach_msg_body_t *)(mbuf + body_off);
+    body->msgh_descriptor_count = 1;
+    mach_msg_port_descriptor_t *pd = (mach_msg_port_descriptor_t *)(mbuf + desc_off);
+    pd->name = mem_entry;
+    pd->disposition = MACH_MSG_TYPE_COPY_SEND;
+    pd->type = MACH_MSG_PORT_DESCRIPTOR;
+    uint64_t dlen = cm_end;
+    memcpy(mbuf + len_off, &dlen, 8);
+    memcpy(mbuf + data_off, cm, cm_end);
+    kr = mach_msg(h, MACH_SEND_MSG, (mach_msg_size_t)msgsz, 0, MACH_PORT_NULL,
+                  MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+    fprintf(stderr, "[HOST] sent ConnectFromBrokerToNonBroker -> kr=%d (ipcz %zuB, msg %zuB)\n",
+            kr, cm_end, msgsz);
+    free(mbuf);
+    return kr == KERN_SUCCESS ? 0 : -1;
+}
 
 int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "usage: %s <WeChatAppEx exe> <wmpf_root_dir>\n", argv[0]); return 2; }
@@ -55,7 +172,9 @@ int main(int argc, char **argv) {
 
     char *child_argv[] = {
         (char*)exe,
-        (char*)"--log-level=2",
+        (char*)"--log-level=0",
+        (char*)"--enable-logging=stderr",
+        (char*)"--vmodule=*ipcz*=3,*node_connector*=3,*node_link*=3,*channel*=3,*invitation*=3",
         (char*)"--product-id=1002",
         (char*)"--instance-index=0",
         (char*)"--bundle-id=5A4RE8SF68.com.tencent.xinWeChat",
@@ -253,6 +372,13 @@ int main(int argc, char **argv) {
         fprintf(stderr, "       rawbody:");
         for (unsigned i = 0; i < n && i < 128; i++) fprintf(stderr, " %02x", raw[i]);
         fprintf(stderr, "\n");
+
+        // After the engine's first message (ConnectFromNonBrokerToBroker), reply
+        // with ConnectFromBrokerToNonBroker + the 128KiB NodeLinkMemory buffer.
+        if (iter == 0) {
+            fprintf(stderr, "[HOST] replying ConnectFromBrokerToNonBroker...\n");
+            send_broker_connect(send_port);
+        }
     }
 
     kill(pid, SIGKILL);
