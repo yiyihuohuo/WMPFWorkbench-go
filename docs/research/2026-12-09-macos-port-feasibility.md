@@ -528,3 +528,23 @@ mojo 通道端口，进入 mojo bootstrap。子进程保持存活（被我们 SI
 **下一步**：按 mojo `OutgoingInvitation::Send`/`channel_mac` 由父端（inviter）先发 invitation。
 端口方向需按 mojo channel_mac 调整（子进程 endpoint 应为 receive right，父端持 send right 先发）。
 这是 mojo EDK 协议对齐，属多日工作，但传输层已完全连通。
+
+### 十一·补三：mojo channel_mac 握手成功，通道双向建立（2026-12-12）
+
+对照 M144 `mojo/core/channel_mac.cc` 修正端口方向并实现握手：
+- 方向：**父端持 send right、子进程持 receive right**。父端 `mach_port_allocate` 得 R、
+  `insert_right(MAKE_SEND)` 留 send 右，rendezvous 回复里以 **`MOVE_RECEIVE`** 把 R 的接收权
+  交给子进程（key=3）。
+- 握手：父端另建 `parent_recv`，发 `kChannelMacHandshakeMsgId='mjhs'`(0x6d6a6873)，
+  `bits=MACH_MSGH_BITS(COPY_SEND, MAKE_SEND)`，`remote=send_port(R)`，`local=parent_recv`
+  （MAKE_SEND → 子进程得到回父端的 send 右）。
+- 普通消息 id：inline `'MOJO'`(0x4d4f4a4f)、OOL `'MOJ+'`(0x4d4f4a2b)。
+
+**结果（里程碑）**：握手 `kr=0` 后，子进程**立即在 `parent_recv` 上回发一条 `'MOJO'` inline
+消息(mach size=116)**——即 mojo node-channel 的首条消息。**父端↔引擎的 mojo 通道已双向建立、
+开始交换 node 消息。** 首条消息 payload 已抓取（见提交历史/日志），含长度字段与疑似 64-bit
+node name 片段。
+
+**下一步**：实现 mojo **node-channel / invitation / ports** 协议层——解析这条消息、按 invitation
+流程回 `ACCEPT_INVITEE`/`ACCEPT_INVITATION` 并建立 primary pipe，随后到 WMPF mojom 下发
+LaunchApplet。这几层是 mojo EDK 的核心协议，属多日/多周工作，但传输与通道层已完全打通。

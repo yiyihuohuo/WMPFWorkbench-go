@@ -95,13 +95,16 @@ int main(int argc, char **argv) {
 
     mach_port_t reply_port = req.hdr.msgh_remote_port;
 
-    // Create the mojo PlatformChannel port: host keeps the receive right, the
-    // child gets a send right under rendezvous key N (= the value we passed as
-    // --mojo-platform-channel-handle). On mac that handle number IS the key.
+    // mojo channel_mac: the CHILD must hold the RECEIVE right; the parent keeps a
+    // SEND right (send_port_) and sends the handshake. So: allocate R, make a send
+    // right for ourselves, then hand the child R's RECEIVE right via MOVE_RECEIVE
+    // under rendezvous key N (= --mojo-platform-channel-handle value).
     const uint32_t MOJO_KEY = 3;
-    mach_port_t mojo_port = MACH_PORT_NULL;
-    mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &mojo_port);
-    fprintf(stderr, "[HOST] mojo_port (recv right) = 0x%x, key=%u\n", mojo_port, MOJO_KEY);
+    mach_port_t R = MACH_PORT_NULL;
+    mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &R);
+    mach_port_insert_right(mach_task_self(), R, R, MACH_MSG_TYPE_MAKE_SEND);
+    mach_port_t send_port = R; // our send right to the child's receive port
+    fprintf(stderr, "[HOST] mojo R=0x%x (child gets RECEIVE, we keep SEND), key=%u\n", R, MOJO_KEY);
 
     // Build the MRZV reply: base(header+body) + 1 descriptor + 1 uint32 key +
     // uint64 additional_data_length(0), 4-byte aligned. Layout is packed per
@@ -120,8 +123,8 @@ int main(int argc, char **argv) {
     base->header.msgh_id = 0x4D525A56; // 'MRZV'
     base->body.msgh_descriptor_count = N;
     mach_msg_port_descriptor_t *d = (mach_msg_port_descriptor_t *)(buf + off_desc);
-    d[0].name = mojo_port;
-    d[0].disposition = MACH_MSG_TYPE_MAKE_SEND; // child gets a send right
+    d[0].name = R;
+    d[0].disposition = MACH_MSG_TYPE_MOVE_RECEIVE; // child receives on it; we keep send
     d[0].type = MACH_MSG_PORT_DESCRIPTOR;
     uint32_t *keys = (uint32_t *)(buf + off_keys);
     keys[0] = MOJO_KEY;
@@ -132,23 +135,39 @@ int main(int argc, char **argv) {
                   MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
     fprintf(stderr, "[HOST] send MRZV reply -> kr=%d (total=%zu)\n", kr, total);
 
-    // Now watch whether the child advances to the mojo channel: try to receive a
-    // bootstrap message on mojo_port.
-    struct { mach_msg_header_t hdr; uint8_t payload[8192]; } m;
-    memset(&m, 0, sizeof m);
-    kr = mach_msg(&m.hdr, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof m,
-                  mojo_port, 6000, MACH_PORT_NULL);
-    fprintf(stderr, "[HOST] mojo_port recv -> kr=%d", kr);
-    if (kr == KERN_SUCCESS) {
+    // mojo channel_mac handshake: parent (send-right holder) creates its own
+    // receive port and sends kChannelMacHandshakeMsgId ('mjhs'=0x6d6a6873) to the
+    // child's receive port, carrying our receive port as MAKE_SEND so the child
+    // can send back to us.
+    mach_port_t parent_recv = MACH_PORT_NULL;
+    mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &parent_recv);
+    mach_msg_header_t hs; memset(&hs, 0, sizeof hs);
+    hs.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MAKE_SEND);
+    hs.msgh_size = sizeof hs;
+    hs.msgh_remote_port = send_port;    // child's receive port (our send right)
+    hs.msgh_local_port = parent_recv;   // sent as MAKE_SEND -> child gets send right here
+    hs.msgh_id = 0x6d6a6873;            // 'mjhs'
+    kr = mach_msg(&hs, MACH_SEND_MSG, sizeof hs, 0, MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+    fprintf(stderr, "[HOST] send handshake 'mjhs' -> kr=%d (to child recv port, reply via 0x%x)\n", kr, parent_recv);
+
+    // Receive the child's first mojo node-channel message on parent_recv.
+    struct { mach_msg_header_t hdr; uint8_t payload[16384]; } m;
+    for (int iter = 0; iter < 3; iter++) {
+        memset(&m, 0, sizeof m);
+        kr = mach_msg(&m.hdr, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof m,
+                      parent_recv, 6000, MACH_PORT_NULL);
+        fprintf(stderr, "[HOST] parent_recv[%d] -> kr=%d", iter, kr);
+        if (kr != KERN_SUCCESS) { fprintf(stderr, "\n"); break; }
         mach_msg_size_t n = m.hdr.msgh_size > sizeof(mach_msg_header_t)
             ? m.hdr.msgh_size - sizeof(mach_msg_header_t) : 0;
-        fprintf(stderr, " msgh_id=0x%x size=%u complex=%d bytes=%u\n       hex:",
-                m.hdr.msgh_id, m.hdr.msgh_size,
-                (m.hdr.msgh_bits & MACH_MSGH_BITS_COMPLEX) ? 1 : 0, n);
+        fprintf(stderr, " msgh_id=0x%x(%c%c%c%c) size=%u complex=%d\n       hex:",
+                m.hdr.msgh_id,
+                (m.hdr.msgh_id>>24)&0xff,(m.hdr.msgh_id>>16)&0xff,(m.hdr.msgh_id>>8)&0xff,m.hdr.msgh_id&0xff,
+                m.hdr.msgh_size, (m.hdr.msgh_bits & MACH_MSGH_BITS_COMPLEX) ? 1 : 0);
         uint8_t *raw = (uint8_t *)(&m.hdr + 1);
-        for (unsigned i = 0; i < n && i < 96; i++) fprintf(stderr, " %02x", raw[i]);
+        for (unsigned i = 0; i < n && i < 128; i++) fprintf(stderr, " %02x", raw[i]);
+        fprintf(stderr, "\n");
     }
-    fprintf(stderr, "\n");
 
     kill(pid, SIGKILL);
     int st; waitpid(pid, &st, 0);
