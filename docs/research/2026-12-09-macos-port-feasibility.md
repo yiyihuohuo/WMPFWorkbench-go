@@ -1110,3 +1110,22 @@ IpczHeader + MessageHeader(id=0) + params（protocol_version、num_initial_porta
 上面 `08`/`30` 待确证语义）+ 一个 NodeLinkMemory 主缓冲（128KiB 共享内存，作为 driver object / mach
 send right 经 complex 消息 descriptor 传给引擎）。发出后引擎应建立 NodeLink，可在其上跑 wmpf mojo。
 注意引擎 MemV2 布局与上游 M144 有 ~4B 差异，需按本条实测字节对齐，勿照搬上游 struct。
+
+### 十一·补二十三：ipcz 应答的难点边界 + LaunchApplet 需加密（2026-12-13）
+
+引擎内相关串：
+- `../../mojo/core/ipcz_driver/transport.cc` / `mojo_trap.cc` / `wrapped_platform_handle.cc`
+  —— mojo 的 ipcz driver 层；节点 connect 消息由 ipcz 核心处理。
+- `received invalid params, dropped.` —— 校验失败路径；release 构建的 ipcz 校验多走 `DVLOG/DLOG`
+  （编译期可能被裁剪），即**非法握手消息很可能被静默丢弃**，难以用"发错→看报错"的方式经验迭代。
+- **`force encrypt enabled, rejecting non encrypted LaunchApplet`** —— **LaunchApplet 需加密**，
+  印证 Mac 侧同样存在登录态/加密门（对应 Windows 的 f27 / iLink 登录缓冲）。
+
+**对剩余工作的诚实判定**：
+1. `ConnectFromBrokerToNonBroker` 必须按引擎 MemV2 的**精确字节布局**构造（含 128KiB NodeLinkMemory
+   共享缓冲 + BlockAllocator 初始化 + 初始 portals），且因校验静默丢弃，需要可靠布局来源
+   （反汇 ipcz 核心的 Deserialize/Connect 路径，或交叉比对上游并逐字段实测校正），不能靠猜。
+2. 即便 NodeLink 建立，`AppletAgentRuntimeLaunch` 仍需**加密 + 登录态**（iLink）。
+
+**结论**：传输层（rendezvous + channel_mac）已被证明可行且在运行；但"真正拉起小程序"仍需一段
+谨慎的多回合构建（ipcz NodeLink 握手 → 加密/登录 → LaunchApplet）。不臆造字节、不伪称跑通。
