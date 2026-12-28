@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 )
@@ -18,13 +17,6 @@ type PageEntry struct {
 	APIs       []string `json:"apis,omitempty"`
 	CloudFuncs []string `json:"cloud_functions,omitempty"`
 }
-
-var (
-	reWXMLBind     = regexp.MustCompile(`\b(?:bind|catch):?(?:tap|submit|input|change|confirm)=["']([A-Za-z0-9_$]+)["']`)
-	reWXMLOpenType = regexp.MustCompile(`\bopen-type=["']([A-Za-z0-9_-]+)["']`)
-	reJSURLPath    = regexp.MustCompile(`["'](https?://[^"'\\\s]{6,160}|/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_./-]{2,120})["']`)
-	reJSCloudName  = regexp.MustCompile(`callFunction\s*\(\s*\{[^}]{0,120}?name\s*:\s*["']([^"']+)["']`)
-)
 
 func uniqueSorted(items []string, capN int) []string {
 	if len(items) == 0 {
@@ -88,16 +80,17 @@ func BuildPageMap(unpackedDir string, limit int) ([]PageEntry, error) {
 	}
 	routes = uniqueSorted(routes, limit)
 	out := make([]PageEntry, 0, len(routes))
+	patterns := SharedPagePatterns()
 	for _, route := range routes {
 		clean := filepath.FromSlash(strings.TrimLeft(route, "/"))
 		entry := PageEntry{Route: route}
 		if wxml, err := os.ReadFile(filepath.Join(unpackedDir, clean+".wxml")); err == nil {
 			text := string(wxml)
 			var hs, ots []string
-			for _, m := range reWXMLBind.FindAllStringSubmatch(text, 40) {
+			for _, m := range patterns.WXMLBind.FindAllStringSubmatch(text, 40) {
 				hs = append(hs, m[1])
 			}
-			for _, m := range reWXMLOpenType.FindAllStringSubmatch(text, 10) {
+			for _, m := range patterns.WXMLOpenType.FindAllStringSubmatch(text, 10) {
 				ots = append(ots, m[1])
 			}
 			entry.Handlers = uniqueSorted(hs, 20)
@@ -106,14 +99,14 @@ func BuildPageMap(unpackedDir string, limit int) ([]PageEntry, error) {
 		if js, err := os.ReadFile(filepath.Join(unpackedDir, clean+".js")); err == nil {
 			text := string(js)
 			var apis, clouds []string
-			for _, m := range reJSURLPath.FindAllStringSubmatch(text, 40) {
+			for _, m := range patterns.JSURLPath.FindAllStringSubmatch(text, 40) {
 				u := m[1]
 				if strings.HasSuffix(u, ".png") || strings.HasSuffix(u, ".jpg") || strings.HasSuffix(u, ".svg") {
 					continue
 				}
 				apis = append(apis, u)
 			}
-			for _, m := range reJSCloudName.FindAllStringSubmatch(text, 15) {
+			for _, m := range patterns.JSCloudName.FindAllStringSubmatch(text, 15) {
 				clouds = append(clouds, m[1])
 			}
 			entry.APIs = uniqueSorted(apis, 20)

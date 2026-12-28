@@ -1,0 +1,7 @@
+<view class="panel">
+  <text class="marker">MAC-SMOKE-02</text>
+  <text class="title">计数详情</text>
+  <text id="value">首页传入的计数 {{count}}</text>
+  <text class="description">页面栈深度 {{depth}}</text>
+  <button id="back" bind:tap="back">返回首页</button>
+</view>

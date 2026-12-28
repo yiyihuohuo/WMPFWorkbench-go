@@ -1,0 +1,7 @@
+page { color: #1c3038; }
+.panel { padding: 70rpx 48rpx; }
+.marker, .title, .description { display: block; }
+.marker { font-size: 26rpx; color: #087862; letter-spacing: 2rpx; }
+.title { font-size: 48rpx; font-weight: bold; margin: 18rpx 0 48rpx; }
+.description { margin-top: 30rpx; font-size: 26rpx; color: #52656a; }
+button { color: #ffffff; background-color: #087862; border-radius: 18rpx; }

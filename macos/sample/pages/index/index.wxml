@@ -1,0 +1,8 @@
+<view class="panel">
+  <text class="marker">{{marker}}</text>
+  <text class="title">测试页已加载</text>
+  <text id="counter">点击次数 {{count}}</text>
+  <button id="add" bind:tap="increment">计数加一</button>
+  <button id="detail" bind:tap="openDetail">查看详情</button>
+  <text class="description">已打开详情页 {{visits}} 次</text>
+</view>

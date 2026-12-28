@@ -101,6 +101,7 @@ tr:last-child td{border-bottom:0}
 tbody tr:hover{background:var(--row-hover)}
 tbody tr.selected{background:var(--row-selected)}
 .grid2{display:grid;grid-template-columns:minmax(260px,1fr) minmax(300px,1.1fr);gap:12px}
+#macQRBox[hidden]{display:none}
 .qrBox{width:210px;height:210px;margin:0 auto;border:1px solid var(--border);border-radius:4px;background:var(--surface-1);display:flex;align-items:center;justify-content:center;color:var(--text-faint);overflow:hidden}
 .qrBox img{width:196px;height:196px;object-fit:contain}
 .qrBox.scanned{position:relative}
@@ -143,9 +144,12 @@ progress::-webkit-progress-value{background:var(--accent)}
   .metrics{grid-template-columns:repeat(2,1fr)}
   .grid2{grid-template-columns:1fr}
 }
+button{transition:transform .08s,filter .12s}button:active{transform:translateY(1px);filter:brightness(.96)}
 </style>
 <link rel="stylesheet" href="./css/nav.css">
+<!-- windows-only:start -->
 <link rel="stylesheet" href="./css/dynamic.css">
+<!-- windows-only:end -->
 </head>
 <body>
 <div class="layout">
@@ -175,6 +179,7 @@ progress::-webkit-progress-value{background:var(--accent)}
   <div class="main">
     <div class="pages">
       <section class="page active" id="page-overview">
+        <!-- windows-only:start -->
         <h1 class="pageTitle">运行概览</h1>
         <p class="subtitle">管理本地服务和小程序会话。</p>
         <div class="metrics">
@@ -222,9 +227,11 @@ progress::-webkit-progress-value{background:var(--accent)}
             <tbody id="sessionBody"><tr><td colspan="6" class="muted">暂无会话</td></tr></tbody></table>
           <div class="row" style="margin-top:8px"><button id="closeSelected">关闭选中会话</button></div>
         </div>
+        <!-- windows-only:end -->
       </section>
 
       <section class="page" id="page-accounts">
+        <!-- windows-only:start -->
         <h1 class="pageTitle">账号</h1>
         <p class="subtitle">微信扫码后在手机确认，登录账号用于搜索和启动。</p>
         <div class="grid2">
@@ -260,9 +267,11 @@ progress::-webkit-progress-value{background:var(--accent)}
             <p class="muted small" style="margin:8px 0 0">每 2 分钟检查账号，到期前 4 分钟自动续期；“检查当前账号”会检查并按需续期。</p>
           </div>
         </div>
+        <!-- windows-only:end -->
       </section>
 
       <section class="page" id="page-tools">
+        <!-- windows-only:start -->
         <h1 class="pageTitle">MCP 工具</h1>
         <p class="subtitle">开关影响工具发现与调用；修改后客户端可能需要刷新列表。</p>
         <div class="row" style="margin-bottom:8px">
@@ -281,9 +290,11 @@ progress::-webkit-progress-value{background:var(--accent)}
         <table><thead><tr><th style="width:56px">启用</th><th>工具 / 分组</th><th>说明</th><th style="width:120px">能力条件</th></tr></thead>
           <tbody id="toolBody"></tbody></table>
         <pre class="schema" id="toolSchema">选择工具查看完整说明与输入参数…</pre>
+        <!-- windows-only:end -->
       </section>
 
       <section class="page" id="page-search">
+        <!-- windows-only:start -->
         <h1 class="pageTitle">搜索与打开</h1>
         <p class="subtitle">小程序检索与打开；独立运行一次支持一个调试会话。</p>
         <div class="row" style="margin-bottom:8px">
@@ -347,12 +358,15 @@ progress::-webkit-progress-value{background:var(--accent)}
           </div>
           <pre class="schema" id="exportResult" style="margin-top:10px">导出结果将显示在这里…</pre>
         </div>
+        <!-- windows-only:end -->
       </section>
 
       <section class="page" id="page-dynamic">
+        <!-- windows-only:start -->
         <h1 class="pageTitle">动态分析</h1>
         <p class="subtitle">运行期 API 捕获、Userscript、路由地图与扫描报告；所有功能均由当前 CDP 会话驱动。</p>
         <div id="dynamicRoot"></div>
+        <!-- windows-only:end -->
       </section>
 
       <section class="page" id="page-logs">
@@ -372,7 +386,7 @@ progress::-webkit-progress-value{background:var(--accent)}
               <div class="row" style="gap:8px"><span class="aboutName">小程序工作台</span><span class="pill" id="versionPill">v1.1.1</span></div>
               <div class="aboutMeta">开发者  Huo</div>
               <div class="aboutMeta">公众号  荧惑安全</div>
-              <div class="aboutMeta">登录、独立启动、CDP 调试与离线解密的一体化工作台。</div>
+              <div id="aboutCapabilities" class="aboutMeta">登录、独立启动、CDP 调试与离线解密的一体化工作台。</div>
               <div class="aboutMeta">开源仓库：<a class="repoLink" href="https://github.com/yiyihuohuo/WMPFWorkbench-go" target="_blank" rel="noopener">github.com/yiyihuohuo/WMPFWorkbench-go</a></div>
             </div>
           </div>
@@ -384,7 +398,7 @@ progress::-webkit-progress-value{background:var(--accent)}
             <button class="themeChoice" data-theme-choice="light">浅色</button>
             <button class="themeChoice" data-theme-choice="dark">深色</button>
           </div>
-          <p class="aboutMeta" style="margin:8px 0 0">跟随系统时按 Windows 的深色/浅色设置自动切换。</p>
+          <p class="aboutMeta" style="margin:8px 0 0">跟随系统时按系统的深色/浅色设置自动切换。</p>
         </div>
         <div class="card">
           <h2 class="sectionTitle">诊断日志</h2>
@@ -404,10 +418,12 @@ progress::-webkit-progress-value{background:var(--accent)}
   </div>
 </div>
 <script>
-const api = window.go?.main?.Backend;
+const macDesktop = window.go?.main?.MacDesktop;
+const api = macDesktop || window.go?.main?.Backend;
 window.__wmpfApi = api;
 const $ = (id) => document.getElementById(id);
 const state = { tools: [], accounts: [], sessions: [], selectedSession: '', qr: null, qrState: 'idle', qrGen: 0, toolFilter: '', toolGroup: '全部分组', avatarRef: '', lastSide: '', frontLogs: [], dirty: { exportDir:false, mcpBind:false, hideWindow:false, androidMode:false, globalSwitch:false } };
+// windows-only:start
 const QR_STATUS = { pending: '等待微信扫描…', scanned: '已扫码，请在手机上确认…', authorized: '已扫码，请在手机上确认（确认后需换取凭证，可能需几十秒，请勿刷新）…', confirmed: '登录成功', expired: '二维码已过期，请刷新', cancelled: '已取消', unknown: '状态未知' };
 const EXPORT_TIMEOUT_MS = 15 * 60 * 1000;
 const EXPORT_MAX_POLLS = 900;
@@ -425,11 +441,12 @@ function withTimeout(promise, ms, label) {
   ]).finally(() => clearTimeout(timer));
 }
 
+// windows-only:end
 function esc(v) { return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 // Bottom bar always shows the real current operation with a timestamp, so it
 // never looks like a static "就绪" label.
 function status(text, kind) {
-  const stamp = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  const stamp = new Date().toTimeString().slice(0, 8);
   const bar = $('statusBar');
   bar.textContent = stamp + '  ' + (text || '就绪');
   bar.dataset.kind = kind || '';
@@ -470,9 +487,10 @@ function nav(page) {
   const button = document.querySelector('.nav[data-page="' + page + '"]');
   if (button) status('已切换到 ' + (button.dataset.short || button.textContent));
   if (page === 'logs') refreshLogs();
-  if (page === 'dynamic' && window.WMPFDynamic) window.WMPFDynamic.activate();
+  if (!macDesktop && page === 'dynamic' && window.WMPFDynamic) window.WMPFDynamic.activate();
 }
 
+// windows-only:start
 function metrics(login, config, mcp) {
   const service = login.login_service || {};
   $('mLogin').textContent = service.healthy ? '正常' : service.running ? '未就绪' : '已停止';
@@ -826,6 +844,7 @@ function updatePager() {
   $('pageNext').disabled = state.searchPage >= pages - 1;
 }
 
+// windows-only:end
 async function refreshLogs() {
   try {
     const logs = (await api.Logs()) || [];
@@ -837,6 +856,7 @@ async function refreshLogs() {
   } catch (e) { }
 }
 
+// windows-only:start
 async function refresh(silent) {
   if (!api) return false;
   const gen = ++generation;
@@ -866,6 +886,7 @@ async function refresh(silent) {
   }
 }
 
+// windows-only:end
 const THEME_KEY = 'wmpf-theme';
 function applyTheme(mode) {
   const dark = mode === 'dark' || (mode === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches);
@@ -887,6 +908,22 @@ function initTheme() {
 async function bootstrap() {
   updateNavLabels();
   initTheme();
+  if (macDesktop) {
+    try {
+      const snapshot = document.getElementById('mac-startup');
+      let initial;
+      if (snapshot?.textContent) {
+        try { initial = JSON.parse(snapshot.textContent); } catch { /* Use live IPC. */ }
+      }
+      snapshot?.remove();
+      await setupMacPreview(macDesktop, initial);
+      window.runtime.EventsEmit('mac:desktop-ready');
+    } catch (error) {
+      status('工作台初始化失败 · ' + String(error), 'bad');
+    }
+    return;
+  }
+// windows-only:start
   setSide('loading', '正在启动服务…');
   logAppend('界面：' + window.innerWidth + 'x' + window.innerHeight + ' · DPI ' + (window.devicePixelRatio || 1).toFixed(2));
   document.querySelectorAll('.link').forEach(button => button.addEventListener('click', () => {
@@ -925,8 +962,10 @@ async function bootstrap() {
   setInterval(() => refresh(true), 5000);
   setInterval(tickQR, 1000);
   status('界面已就绪');
+// windows-only:end
 }
 
+// windows-only:start
 function tickQR() {
   if (!state.qr || ['confirmed', 'cancelled', 'expired', 'unknown'].includes(state.qrState)) return;
   const remaining = Math.max(0, Math.ceil((state.qr.expires_at - Date.now()) / 1000));
@@ -1125,7 +1164,9 @@ async function pollQR(gen, session) {
   }
 }
 
+// windows-only:end
 document.querySelectorAll('.nav').forEach(button => button.addEventListener('click', () => nav(button.dataset.page)));
+// windows-only:start
 $('svcStart').addEventListener('click', async () => {
   setSide('loading', '正在启动登录服务…');
   status('正在启动登录服务…', 'busy');
@@ -1178,6 +1219,7 @@ $('copyHttp').addEventListener('click', async () => {
     status('复制 HTTP 配置失败：' + error, 'bad');
   }
 });
+// windows-only:end
 $('exportDiagnostics').addEventListener('click', async () => {
   const button = $('exportDiagnostics');
   button.disabled = true;
@@ -1194,6 +1236,7 @@ $('exportDiagnostics').addEventListener('click', async () => {
     button.disabled = false;
   }
 });
+// windows-only:start
 $('closeSelected').addEventListener('click', async () => {
   if (!state.selectedSession) { status('请先选择会话', 'bad'); return; }
   status('正在关闭会话 ' + state.selectedSession + '…', 'busy');
@@ -1538,6 +1581,7 @@ $('exportBtn').addEventListener('click', async () => {
   }
 });
 
+// windows-only:end
 $('clearLogs').addEventListener('click', async () => {
   await api.ClearLogs();
   state.frontLogs = [];
@@ -1549,8 +1593,8 @@ function updateNavLabels() {
   const compact = window.innerWidth < 760;
   $('brand').textContent = compact ? 'WMPF' : '小程序工作台';
   const titles = {
-    overview: '运行概览', accounts: '扫码与账号', search: '搜索与打开',
-    dynamic: '动态分析', tools: 'MCP 工具', logs: '运行日志', about: '关于'
+    overview: macDesktop ? '本地预览' : '运行概览', accounts: '扫码与账号', online: '线上联调', search: '搜索与打开',
+    dynamic: macDesktop ? '静态分析' : '动态分析', tools: 'MCP 工具', logs: '运行日志', about: '关于'
   };
   document.querySelectorAll('.nav').forEach(button => {
     const label = button.querySelector('.navText');
@@ -1566,8 +1610,10 @@ document.querySelectorAll('a.repoLink').forEach(link => {
   });
 });
 
+// windows-only:start
 // 初始化搜索来源：微信（可选 sidecar）/ 应用宝 / 离线
 (function initSearchSources(){
+  if (macDesktop) return;
   const apply = async () => {
     const sel = $('searchSource');
     if (!sel) return;
@@ -1595,7 +1641,11 @@ document.querySelectorAll('a.repoLink').forEach(link => {
     apply();
   }
 })();
+// windows-only:end
 </script>
+<script type="application/json" id="mac-startup"></script>
+<script src="./js/mac-preview.js"></script>
+<!-- windows-only:start -->
 <script src="./js/dynamic/common.js"></script>
 <script src="./js/dynamic/capture-common.js"></script>
 <script src="./js/dynamic/cloud.js"></script>
@@ -1604,5 +1654,6 @@ document.querySelectorAll('a.repoLink').forEach(link => {
 <script src="./js/dynamic/route.js"></script>
 <script src="./js/dynamic/scan.js"></script>
 <script src="./js/dynamic/index.js"></script>
+<!-- windows-only:end -->
 </body>
 </html>

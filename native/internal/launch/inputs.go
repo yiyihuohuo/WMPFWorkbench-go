@@ -237,14 +237,14 @@ func (c *Client) mintBuffer(ctx context.Context, session account.Session, access
 }
 
 func (c *Client) Mint(ctx context.Context, id, entry, dest string) (map[string]any, error) {
-	return c.mint(ctx, id, entry, dest, false, true)
+	return c.mint(ctx, id, entry, dest, false, true, nil)
 }
 
 // MintFresh ignores the login buffer cached in the local session and fetches a
 // new one from the authenticated login-buffer endpoint. It is intended for a
 // single recovery attempt after Runtime rejects the previous ticket.
 func (c *Client) MintFresh(ctx context.Context, id, entry, dest string) (map[string]any, error) {
-	return c.mint(ctx, id, entry, dest, true, true)
+	return c.mint(ctx, id, entry, dest, true, true, nil)
 }
 
 type Listing struct {
@@ -397,7 +397,7 @@ func (c *Client) putListingCache(id string, row Listing) {
 // login ticket. The ticket is minted later only if GetUserInfo reports
 // kIlinkRequireManualLogin.
 func (c *Client) MintLaunch(ctx context.Context, id, entry, dest string) (map[string]any, error) {
-	return c.mint(ctx, id, entry, dest, false, false)
+	return c.mint(ctx, id, entry, dest, false, false, nil)
 }
 
 // requireLaunchableProvider rejects accounts whose login ticket belongs to
@@ -414,7 +414,17 @@ func requireLaunchableProvider(session account.Session) error {
 	}
 }
 
-func (c *Client) mint(ctx context.Context, id, entry, dest string, freshTicket, includeTicket bool) (map[string]any, error) {
+// WithLaunch passes the channel-issued inputs directly to a native SDK host.
+// No login material is written to a launch directory.
+func (c *Client) WithLaunch(ctx context.Context, id, entry string, use func([]byte, string) error) error {
+	if use == nil {
+		return errors.New("缺少启动宿主")
+	}
+	_, err := c.mint(ctx, id, entry, "", false, true, use)
+	return err
+}
+
+func (c *Client) mint(ctx context.Context, id, entry, dest string, freshTicket, includeTicket bool, use func([]byte, string) error) (map[string]any, error) {
 	if !app.AppID.MatchString(id) || len(entry) > 4096 {
 		return nil, errors.New("appid 或启动路径不合法")
 	}
@@ -433,17 +443,16 @@ func (c *Client) mint(ctx context.Context, id, entry, dest string, freshTicket, 
 	kind := 0
 	appName := ""
 	if loginProvider == "pcmgr" {
-		// PC Manager's own native launch-data command (20158) is the authority
-		// for launchability; App Store listing state does not apply (an applet
-		// may be unlisted there yet still have a valid PC Manager envelope). The
-		// App Store detail is still queried opportunistically for display name
-		// and game type metadata.
-		detail, derr := c.post(ctx, session, "/pc_yyb_client/pcyyb_get_app_detail", map[string]any{"env_info": map[string]any{"guid": session.Pairs["guid"], "media_channel": "2100100018"}, "pkg_name": id}, "pc_yyb", "", "")
-		if derr == nil {
-			for _, v := range object(object(detail["data"])["apps"]) {
-				if candidate := object(v); candidate["pkg_name"] == id {
-					info = candidate
-					break
+		// Native SDK launches need only PC Manager's own launch data.
+		// Optional listing lookups must never forward a different channel's cookies.
+		if use == nil {
+			detail, derr := c.post(ctx, account.Session{}, "/pc_yyb_client/pcyyb_get_app_detail", map[string]any{"env_info": map[string]any{"guid": session.Pairs["guid"], "media_channel": "2100100018"}, "pkg_name": id}, "pc_yyb", "", "")
+			if derr == nil {
+				for _, v := range object(object(detail["data"])["apps"]) {
+					if candidate := object(v); candidate["pkg_name"] == id {
+						info = candidate
+						break
+					}
 				}
 			}
 		}
@@ -530,29 +539,16 @@ func (c *Client) mint(ctx context.Context, id, entry, dest string, freshTicket, 
 	}
 	ticket := ""
 	if includeTicket {
-		ticket = session.LoginBuffer
-		if freshTicket || ticket == "" {
-			var buf string
-			if loginProvider == "pcmgr" {
-				buf, err = pcmgrFetchLoginBuffer(ctx, c, session)
-				if err != nil {
-					return nil, err
-				}
-			} else {
-				if session.SDKToken == "" {
-					return nil, errors.New("PCSDK token 缺失")
-				}
-				buf, err = c.mintBuffer(ctx, session, session.SDKToken)
-				if err != nil {
-					return nil, err
-				}
-			}
-			ticket = buf
+		ticket, err = c.loginTicket(ctx, session, freshTicket || (use != nil && loginProvider == "pcmgr"))
+		if err != nil {
+			return nil, err
 		}
-		decoded, err := base64.StdEncoding.Strict().DecodeString(ticket)
-		if err != nil || len(decoded) == 0 {
-			return nil, errors.New("登录票据格式无效")
+	}
+	if use != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
+		return nil, use(cfg, ticket)
 	}
 	cfgHash, ticketHash := sha256.Sum256(cfg), sha256.Sum256([]byte(ticket))
 	provider := "launch_only"
@@ -612,29 +608,9 @@ func (c *Client) MintLoginBuffer(ctx context.Context, dest string, fresh bool) e
 	if err := requireLaunchableProvider(session); err != nil {
 		return err
 	}
-	ticket := session.LoginBuffer
-	if fresh || ticket == "" {
-		loginProvider := strings.TrimSpace(session.Pairs["provider"])
-		var buf string
-		if loginProvider == "pcmgr" {
-			buf, err = pcmgrFetchLoginBuffer(ctx, c, session)
-			if err != nil {
-				return err
-			}
-		} else {
-			if session.SDKToken == "" {
-				return errors.New("PCSDK token 缺失")
-			}
-			buf, err = c.mintBuffer(ctx, session, session.SDKToken)
-			if err != nil {
-				return err
-			}
-		}
-		ticket = buf
-	}
-	decoded, err := base64.StdEncoding.Strict().DecodeString(ticket)
-	if err != nil || len(decoded) == 0 {
-		return errors.New("登录票据格式无效")
+	ticket, err := c.loginTicket(ctx, session, fresh)
+	if err != nil {
+		return err
 	}
 	dir, err := filepath.Abs(dest)
 	if err != nil {
@@ -661,4 +637,44 @@ func (c *Client) MintLoginBuffer(ctx context.Context, dest string, fresh bool) e
 		return err
 	}
 	return os.Rename(tmpName, filepath.Join(dir, "login.txt"))
+}
+
+// LoginCheckTicket requests an independent PC Manager ticket for a login-only
+// SDK check. Never reuse the one-shot ticket held for a different operation.
+func (c *Client) LoginCheckTicket(ctx context.Context) (string, error) {
+	if c.Session == nil {
+		return "", errors.New("登录服务尚未配置")
+	}
+	session, err := c.Session(ctx)
+	if err != nil {
+		return "", err
+	}
+	if session.Pairs["provider"] != "pcmgr" {
+		return "", errors.New("登录自检需要电脑管家账号")
+	}
+	return c.loginTicket(ctx, session, true)
+}
+
+func (c *Client) loginTicket(ctx context.Context, session account.Session, fresh bool) (string, error) {
+	ticket := session.LoginBuffer
+	if fresh || ticket == "" {
+		loginProvider := strings.TrimSpace(session.Pairs["provider"])
+		var err error
+		if loginProvider == "pcmgr" {
+			ticket, err = pcmgrFetchLoginBuffer(ctx, c, session)
+		} else {
+			if session.SDKToken == "" {
+				return "", errors.New("PCSDK token 缺失")
+			}
+			ticket, err = c.mintBuffer(ctx, session, session.SDKToken)
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	decoded, err := base64.StdEncoding.Strict().DecodeString(ticket)
+	if err != nil || len(decoded) == 0 {
+		return "", errors.New("登录票据格式无效")
+	}
+	return ticket, nil
 }

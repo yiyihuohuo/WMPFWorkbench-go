@@ -1,0 +1,6 @@
+<view>
+  <view class="stat">首页计数 {{count}}</view>
+  <view class="stat">打开详情 {{visits}} 次</view>
+  <view class="stat">查看统计 {{shown}} 次</view>
+  <button class="counter-tab" bind:tap="returnToCounter">返回计数页</button>
+</view>

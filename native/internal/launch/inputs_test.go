@@ -83,6 +83,14 @@ func TestMintSignsActualBodyAndUsesSDKToken(t *testing.T) {
 	if bytes.Contains(raw, []byte("dGlja2V0")) || bytes.Contains(raw, []byte("sdk-token")) {
 		t.Fatal("metadata leaked credentials")
 	}
+	var delivered bool
+	err = client.WithLaunch(context.Background(), testID, "", func(config []byte, ticket string) error {
+		delivered = bytes.Contains(config, []byte(testID)) && ticket == "dGlja2V0"
+		return nil
+	})
+	if err != nil || !delivered {
+		t.Fatal("native launch inputs missing", err)
+	}
 }
 
 func TestMintFreshFetchesTicketInsteadOfUsingCachedBuffer(t *testing.T) {

@@ -1,0 +1,7 @@
+{
+  "projectname": "mac-wmpf-smoke",
+  "compileType": "miniprogram",
+  "appid": "touristappid",
+  "miniprogramRoot": "./",
+  "setting": {"es6":true}
+}

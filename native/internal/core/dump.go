@@ -340,9 +340,7 @@ func (s *Service) dumpAccountForStatus(ctx context.Context) (any, error) {
 		out["login_service"] = map[string]any{"url": s.Dump.BaseURL(), "running": s.Dump.Reachable(ctx), "healthy": false}
 		return out, nil
 	}
-	s.mu.Lock()
-	checked := s.lastAccountCheck
-	s.mu.Unlock()
+
 	view := func(a dumpclient.AccountView) map[string]any {
 		// The same WeChat account may be signed in on several channels at once,
 		// so the row id is the channel-scoped identity when the sidecar has one.
@@ -355,12 +353,24 @@ func (s *Service) dumpAccountForStatus(ctx context.Context) (any, error) {
 			"nickname": a.NickName, "avatar": a.Avatar,
 			"provider": a.Provider, "provider_name": a.ProviderName,
 			"identity": a.Ref(),
-			"status":   a.Status, "online": a.Online, "current": a.Current,
+			"statusEn": a.StatusEn, "status": a.Status, "online": a.Online, "current": a.Current,
 		}
 		// The GUI account table renders last_checked_at. Prefer the explicit
 		// manual-check timestamp; fall back to the sidecar's token refresh time.
-		if !checked.IsZero() {
-			row["last_checked_at"] = checked.Unix()
+		s.mu.Lock()
+		checked := s.lastAccountCheck[id]
+		if checked == 0 {
+			checked = s.lastAccountCheck[""]
+		}
+		check, ok := s.lastAccountChecks[id]
+		s.mu.Unlock()
+		if ok {
+			row["check_status"] = check.State
+			row["check_error"] = check.ErrorCode
+			checked = check.CheckedAt
+		}
+		if checked > 0 {
+			row["last_checked_at"] = checked
 		} else if a.LastRefresh > 0 {
 			row["last_checked_at"] = a.LastRefresh
 		}
@@ -394,10 +404,18 @@ func (s *Service) dumpAccountForStatus(ctx context.Context) (any, error) {
 // MarkAccountChecked records a manual account check so dumpAccountForStatus
 // can show a real "最近检查" timestamp (sidecar lastRefreshAt never changes on
 // a plain status read).
-func (s *Service) MarkAccountChecked() int64 {
+func (s *Service) MarkAccountChecked(ids ...string) int64 {
 	now := time.Now()
 	s.mu.Lock()
-	s.lastAccountCheck = now
+	if s.lastAccountCheck == nil {
+		s.lastAccountCheck = make(map[string]int64)
+	}
+	if len(ids) == 0 {
+		ids = []string{""}
+	}
+	for _, id := range ids {
+		s.lastAccountCheck[id] = now.Unix()
+	}
 	s.mu.Unlock()
 	return now.Unix()
 }

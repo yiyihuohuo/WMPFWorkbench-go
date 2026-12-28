@@ -6,7 +6,8 @@
 
 <p>
   <img src="https://img.shields.io/badge/platform-Windows%20%2F%20Linux%20x64-0078D4?style=flat-square" alt="platform">
-  <img src="https://img.shields.io/badge/Go-1.23%2B-00ADD8?style=flat-square&logo=go" alt="go">
+  <img src="https://img.shields.io/badge/macOS-Universal%202%20Preview-087862?style=flat-square" alt="macOS Universal 2 Preview">
+  <img src="https://img.shields.io/badge/Go-1.24%2B-00ADD8?style=flat-square&logo=go" alt="go">
   <img src="https://img.shields.io/badge/MCP-57%20tools-7C3AED?style=flat-square" alt="mcp">
   <img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="license">
   </p>
@@ -21,6 +22,10 @@
 </div>
 
 ---
+
+**[macOS 开发预览版（Universal 2）](macos/README.md)** 支持 Apple Silicon 和 Intel。运行 `bash macos/build.sh` 后打开 `dist/WMPFWorkbench.app`。通过系统 WebKit 可直接预览可信本地项目，无需安装或退出微信。提供兼容的 SDK 头文件后也可使用本机微信的 WMPF 运行时。随包提供账号组件时可使用[线上联调](macos/README.md#线上联调)，包括拉包、正式启动、宿主连接统计和按次弹窗授权的实时逐包元数据记录。已实测电脑管家扫码、独立 WMPF 宿主登录、连接统计和本机回环逐包记录。无 AppID 时可运行「宿主登录自检」。真实拉包与正式版启动仍需授权项目验证。
+
+Mac 版支持在线搜索获取 AppID（内置应用宝 + 可插拔 `wx-search`）、项目库、本地包分析、多页预览、组件、常用 `wx` API、诊断和 [23 个 MCP 工具](macos/README.md#用-mcp-操作本地预览)。[可选账号服务](macos/README.md#可选账号服务)提供独立扫码入口，与本地预览分开。HTTPS 明文代理抓包尚未接入 Mac 版。
 
 ## 它解决什么问题
 
@@ -53,6 +58,7 @@
      cp -f wx-search ~/.wmpf-lab/bin/wx-search
      ```
 
+   - **macOS**：上游暂未提供 macOS 原生发行版；Mac 版工作台已支持同路径查找可执行文件 `wx-search`（`WMPF_WX_SEARCH`、`Contents/Resources/wx-search`、`<工作目录>/data/bin/wx-search`、`PATH`），本机装有 Docker Desktop 时也可通过 [macos/wx-search-docker.sh](macos/wx-search-docker.sh) 运行 `wx-search-*-linux-x64`（详见 [macos/README.md](macos/README.md#在线搜索与微信搜索wx-search)）。未安装 `wx-search` 时，Mac 版默认可直接用内置「应用宝」来源在线搜索获取 AppID。
    - 两平台均可用环境变量 `WMPF_WX_SEARCH` 指定绝对路径；Linux 主程序还支持 `-wx-search <路径>` 参数显式指定。查找顺序为：`WMPF_WX_SEARCH` / `-wx-search` → 可执行文件所在目录及其 `bin/` → `<dataDir>/bin` → `<dataDir>/bin/versions/*` → `PATH`。
 3. 重启工作台。搜索来源出现「微信」，MCP 的 `search_mini_programs` 多出 `source=wechat` 且成为默认来源。
 4. 删除该文件并重启，微信来源会完全消失，不需要改任何配置。
@@ -167,13 +173,15 @@
 
 ## 快速开始
 
+Mac 请先查看[本地预览与构建说明](macos/README.md)。Mac 版使用已安装的微信中的运行时，无需下载以下 Windows 或 Linux 运行库。
+
 ### 1. 依赖
 
 | 依赖 | 说明 |
 |:---|:---|
 | Windows 10/11 x64 / Linux x64 | 桌面端与 Linux 版分别提供，见下方 |
 | **WMPF 运行时 5.10.7300.414** | **必需但不在本仓库分发**；Windows 与 Linux 运行库均可从专用仓库 [WMPF-Runtime](https://github.com/yiyihuohuo/WMPF-Runtime) 下载，详见下方 |
-| Go 1.23+ | 构建登录服务与 MCP/GUI |
+| Go 1.24+ | 构建登录服务与 MCP/GUI |
 | Visual Studio 2022 x64 C++ 工具链 | 构建 Windows C++ 宿主与观测 worker（vswhere 自动查找） |
 | WebView2 Runtime | Windows GUI 使用，系统通常已自带 |
 | `wxapkg-dump.exe` | Release 包已内置；从源码构建需自行提供或配置 `dump_exe` |
@@ -288,6 +296,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File native\build-release.ps1
 ---
 
 ## 诊断日志导出
+
+Mac 版可在「关于」页导出[预览诊断 ZIP](macos/README.md#导出预览诊断)，其中包含最近一次预览的启动阶段和 SDK 状态。下文的失败会话和 worker 文件清单适用于 Windows 版。
 
 **入口**：「关于」页 →「诊断日志」→「导出诊断日志（ZIP）」。选择保存位置后，会把最近一次启动失败会话打包成 ZIP；`failed_at`（支持多种时间格式）决定选取哪个会话，同秒时按文件 mtime、会话 ID 依次判定。
 

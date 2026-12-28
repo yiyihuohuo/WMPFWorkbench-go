@@ -18,10 +18,10 @@ func (r *stubGUISharedRuntime) Launch(context.Context, string, string, int, *boo
 func (r *stubGUISharedRuntime) CloseSession(_ context.Context, sid string) (any, error) {
 	return map[string]any{"ok": true, "session_id": sid}, nil
 }
-func (r *stubGUISharedRuntime) Sessions() []map[string]any             { return r.sessions }
-func (r *stubGUISharedRuntime) Close()                                 { r.closedCalled = true }
-func (r *stubGUISharedRuntime) IsSharedHostSession(string) bool        { return true }
-func (r *stubGUISharedRuntime) HostControlID(string) string            { return "host-gui-1" }
+func (r *stubGUISharedRuntime) Sessions() []map[string]any      { return r.sessions }
+func (r *stubGUISharedRuntime) Close()                          { r.closedCalled = true }
+func (r *stubGUISharedRuntime) IsSharedHostSession(string) bool { return true }
+func (r *stubGUISharedRuntime) HostControlID(string) string     { return "host-gui-1" }
 func (r *stubGUISharedRuntime) AcquireBridgeJump(context.Context, string) (func(), error) {
 	return func() {}, nil
 }
@@ -44,7 +44,7 @@ func TestBackendSetSessionWindowHiddenTargetsActiveAppOnSharedHost(t *testing.T)
 		},
 	}
 	svc := &core.Service{Runtime: rt}
-	b := &Backend{svc: svc, ctx: context.Background(), skipMCP: true}
+	b := &Backend{svc: svc, desktopBase: desktopBase{ctx: context.Background()}, skipMCP: true}
 
 	res, err := b.SetSessionWindowHidden("s1", true)
 	if err != nil {

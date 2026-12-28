@@ -176,6 +176,7 @@ func TestCollectAndWriteDiagnosticZip(t *testing.T) {
 	}
 	t.Setenv("TEMP", tempLogs)
 	t.Setenv("TMP", tempLogs)
+	t.Setenv("TMPDIR", tempLogs)
 
 	dir := filepath.Join(root, "data", "desktop", "sessions", "ccdd112233445566")
 	writeTestFile(t, filepath.Join(dir, "observation", "events.jsonl"),
@@ -260,6 +261,7 @@ func TestCollectWithoutEventsFileStillExports(t *testing.T) {
 	}
 	t.Setenv("TEMP", tempLogs)
 	t.Setenv("TMP", tempLogs)
+	t.Setenv("TMPDIR", tempLogs)
 
 	dir := filepath.Join(root, "data", "desktop", "sessions", "ffffffffffffffff")
 	writeTestFile(t, filepath.Join(dir, "worker.json"), `{"session_id":"ffffffffffffffff","appid":"wxmissing"}`)
@@ -499,6 +501,7 @@ func TestAgentLogDedupAndWiderWindow(t *testing.T) {
 	}
 	t.Setenv("TEMP", tempLogs)
 	t.Setenv("TMP", tempLogs)
+	t.Setenv("TMPDIR", tempLogs)
 	dir := filepath.Join(root, "data", "desktop", "sessions", "5566778899aabbcc")
 	writeTestFile(t, filepath.Join(dir, "worker.json"), `{}`)
 	failure := map[string]any{"session_id": "5566778899aabbcc", "state": "error", "failed_at": "2026-11-27T12:59:06+08:00"}

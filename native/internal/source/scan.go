@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -72,13 +71,6 @@ func Collect(ctx context.Context, p app.Paths, id string) (Materials, error) {
 	m.BaseLibrary, err = app.Libraries(ctx, p)
 	return m, err
 }
-
-var urls = regexp.MustCompile(`https?://[a-zA-Z0-9\-._~:/?#\[\]@!$&'*+,;=%]{6,200}`)
-var cloud = regexp.MustCompile(`(?s)callFunction\s*\(\s*\{[^{}]{0,200}?name\s*:\s*["']([^"'\\]{1,80})["']`)
-var weakCloud = regexp.MustCompile(`(?s)["']name["']\s*:\s*["']([a-zA-Z][\w\-]{2,60})["'][^{}]{0,80}(?:data|success)`)
-var wxRequest = regexp.MustCompile(`(?s)wx\.(request|uploadFile|downloadFile|connectSocket)\s*\(\s*\{[^{}]{0,300}?url\s*:\s*["']([^'"]{4,200})["']`)
-var related = regexp.MustCompile(`\bwx[0-9a-f]{16}\b`)
-var env = regexp.MustCompile(`environment\s*:\s*["']([^"']{3,60})["']`)
 
 type candidate struct {
 	count     int
@@ -146,6 +138,7 @@ func API(ctx context.Context, p app.Paths, id string, limit, offset int) (map[st
 		r.count++
 		r.sources[file] = true
 	}
+	patterns := SharedAPIPatterns()
 	for _, path := range paths {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -161,24 +154,24 @@ func API(ctx context.Context, p app.Paths, id string, limit, offset int) (map[st
 		}
 		text := string(raw)
 		file := filepath.Base(path)
-		for _, v := range urls.FindAllString(text, -1) {
+		for _, v := range patterns.URLs.FindAllString(text, -1) {
 			v = strings.TrimRight(v, "'\",;)\\")
 			key, _, _ := strings.Cut(v, "?")
 			add(u, key, file, "", "")
 		}
-		for _, m := range cloud.FindAllStringSubmatch(text, -1) {
+		for _, m := range patterns.CloudCall.FindAllStringSubmatch(text, -1) {
 			add(c, m[1], file, "", "")
 		}
-		for _, m := range weakCloud.FindAllStringSubmatch(text, -1) {
+		for _, m := range patterns.WeakCloud.FindAllStringSubmatch(text, -1) {
 			add(c, m[1], file, "", "weaker pattern")
 		}
-		for _, m := range wxRequest.FindAllStringSubmatch(text, -1) {
+		for _, m := range patterns.WxRequest.FindAllStringSubmatch(text, -1) {
 			add(w, m[2], "", m[1], "")
 		}
-		for _, m := range env.FindAllStringSubmatch(text, -1) {
+		for _, m := range patterns.CloudEnv.FindAllStringSubmatch(text, -1) {
 			envs[m[1]] = true
 		}
-		for _, m := range related.FindAllString(text, -1) {
+		for _, m := range patterns.RelatedAppID.FindAllString(text, -1) {
 			ids[m] = true
 		}
 	}

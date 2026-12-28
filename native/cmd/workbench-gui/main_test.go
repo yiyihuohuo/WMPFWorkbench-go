@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,7 +22,23 @@ func fixtureBackend(t *testing.T) *Backend {
 	}
 	svc := core.New(p)
 	t.Cleanup(svc.Close)
-	return &Backend{ctx: context.Background(), svc: svc, skipMCP: true}
+	return &Backend{desktopBase: desktopBase{ctx: context.Background()}, svc: svc, skipMCP: true}
+}
+
+// Wails discovers exported methods by reflection on the bound *Backend.
+func TestBackendDesktopBindings(t *testing.T) {
+	b := reflect.ValueOf(new(Backend))
+	for name, signature := range map[string]any{
+		"Icon":      (func() string)(nil),
+		"OpenURL":   (func(string))(nil),
+		"Logs":      (func() []string)(nil),
+		"ClearLogs": (func() []string)(nil),
+	} {
+		method := b.MethodByName(name)
+		if !method.IsValid() || method.Type() != reflect.TypeOf(signature) {
+			t.Errorf("missing or incompatible Backend.%s", name)
+		}
+	}
 }
 
 // The GUI must expose the same frozen tools and persist toggles through the

@@ -99,7 +99,8 @@ func (c *Client) incompatibleSidecarError() error {
 	if err != nil {
 		return fmt.Errorf("账号保活探测不通过，且无法读取占用端口 %d 的进程信息（%v）；未自动终止；请检查端口占用或更新到最新 1.0.6 后重启工作台。", port, err)
 	}
-	if !info.IsSidecar && !isSidecarImage(info.Path) {
+	// Listener diagnostics can contain a Windows image path on any platform.
+	if !info.IsSidecar && !isSidecarImage(strings.ReplaceAll(info.Path, `\`, "/")) {
 		return fmt.Errorf("端口 %d 被其他进程占用（PID %d，路径 %s），不是 wxapkg-dump；未自动终止；请检查端口占用。", port, info.PID, displayPath(info.Path))
 	}
 	return fmt.Errorf("检测到旧版 wxapkg-dump 正在占用端口 %d（PID %d，路径 %s）。该版本不支持账号保活接口 POST %s。请更新到最新 1.0.6 并重启工作台。", port, info.PID, displayPath(info.Path), keepAlivePath)

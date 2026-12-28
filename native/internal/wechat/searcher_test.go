@@ -64,3 +64,35 @@ func TestSearcherAllowsAppStoreAccount(t *testing.T) {
 		t.Fatal("non-PCMgr account must not be rewritten")
 	}
 }
+
+func TestLocateFindsPlatformBinary(t *testing.T) {
+	dataDir := t.TempDir()
+	binDir := filepath.Join(dataDir, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(binDir, primaryBinaryName())
+	if err := os.WriteFile(target, []byte("#!/bin/sh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WMPF_WX_SEARCH", "")
+	if primaryBinaryName() == "wx-search" {
+		if got := Locate(dataDir); got == target {
+			t.Fatalf("non-executable file should not be located: %s", got)
+		}
+	}
+	if err := os.Chmod(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := Locate(dataDir); got != target {
+		t.Fatalf("Locate(%q) = %q, want %q", dataDir, got, target)
+	}
+	override := filepath.Join(t.TempDir(), "custom-wx-search")
+	if err := os.WriteFile(override, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WMPF_WX_SEARCH", override)
+	if got := Locate(dataDir); got != override {
+		t.Fatalf("Locate override = %q, want %q", got, override)
+	}
+}

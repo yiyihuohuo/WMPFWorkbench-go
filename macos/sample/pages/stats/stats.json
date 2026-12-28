@@ -1,0 +1,4 @@
+{
+  "navigationBarTitleText": "本次预览",
+  "usingComponents": { "counter-summary": "/components/summary/summary" }
+}

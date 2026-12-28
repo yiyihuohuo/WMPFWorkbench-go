@@ -56,7 +56,6 @@
 .dynamic-json-view{max-height:240px;overflow:auto;white-space:pre-wrap;word-break:break-word;background:var(--surface-1);border:1px solid var(--border);border-radius:6px;padding:8px;font-family:Consolas,monospace;font-size:11px;line-height:1.55}
 .json-key{color:var(--accent)}.json-string{color:var(--text)}.json-num{color:var(--warn)}.json-bool{color:var(--bad)}
 .dynamic-muted{color:var(--text-faint);font-size:11px}
-button{transition:transform .08s,filter .12s}button:active{transform:translateY(1px);filter:brightness(.96)}
 .dynamic-snippet{display:block;max-width:420px;white-space:pre-wrap;word-break:break-all;background:var(--surface-1);border-radius:4px;padding:4px 6px;font-family:Consolas,monospace;font-size:11px;color:var(--text-muted)}
 .dynamic-severity{font-weight:700}
 .dynamic-severity.high{color:var(--bad)}.dynamic-severity.medium{color:var(--warn)}.dynamic-severity.low,.dynamic-severity.info{color:var(--text-muted)}

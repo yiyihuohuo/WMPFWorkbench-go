@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -23,29 +24,54 @@ import (
 
 // Searcher invokes the sidecar for one keyword at a time.
 type Searcher struct {
-	Exe        string
-	Store      string
-	ServiceURL string
+	Exe             string
+	Store           string
+	ServiceURL      string
+	ServiceAdminKey string
 }
 
-// Locate finds wx-search.exe. Order: explicit env override, the executable's
-// own directory, <data>/bin, then the newest versioned bundle directory.
+func binaryNames() []string {
+	if runtime.GOOS == "windows" {
+		return []string{"wx-search.exe"}
+	}
+	return []string{"wx-search"}
+}
+
+func primaryBinaryName() string {
+	return binaryNames()[0]
+}
+
+// Locate finds wx-search (or wx-search.exe on Windows). Order: explicit env
+// override, the executable's own directory (and bin/ or macOS Resources/),
+// <data>/bin, the newest versioned bundle directory, then PATH on Unix.
 func Locate(dataDir string) string {
 	if v := strings.TrimSpace(os.Getenv("WMPF_WX_SEARCH")); v != "" {
 		if fileExists(v) {
 			return v
 		}
 	}
+	names := binaryNames()
 	if exe, err := os.Executable(); err == nil {
-		candidate := filepath.Join(filepath.Dir(exe), "wx-search.exe")
-		if fileExists(candidate) {
-			return candidate
+		dir := filepath.Dir(exe)
+		dirs := []string{dir, filepath.Join(dir, "bin")}
+		if runtime.GOOS == "darwin" {
+			dirs = append(dirs, filepath.Join(dir, "..", "Resources"))
+		}
+		for _, base := range dirs {
+			for _, name := range names {
+				candidate := filepath.Join(base, name)
+				if fileExists(candidate) {
+					return candidate
+				}
+			}
 		}
 	}
 	if dataDir != "" {
-		candidate := filepath.Join(dataDir, "bin", "wx-search.exe")
-		if fileExists(candidate) {
-			return candidate
+		for _, name := range names {
+			candidate := filepath.Join(dataDir, "bin", name)
+			if fileExists(candidate) {
+				return candidate
+			}
 		}
 		// Versioned bundle directories: pick the most recently modified.
 		versionRoot := filepath.Join(dataDir, "bin", "versions")
@@ -60,9 +86,11 @@ func Locate(dataDir string) string {
 				if !entry.IsDir() {
 					continue
 				}
-				path := filepath.Join(versionRoot, entry.Name(), "wx-search.exe")
-				if info, err := os.Stat(path); err == nil {
-					found = append(found, cand{path: path, mod: info.ModTime()})
+				for _, name := range names {
+					path := filepath.Join(versionRoot, entry.Name(), name)
+					if info, err := os.Stat(path); err == nil && isRunnableFile(info) {
+						found = append(found, cand{path: path, mod: info.ModTime()})
+					}
 				}
 			}
 			if len(found) > 0 {
@@ -71,12 +99,29 @@ func Locate(dataDir string) string {
 			}
 		}
 	}
+	if runtime.GOOS != "windows" {
+		for _, name := range names {
+			if path, err := exec.LookPath(name); err == nil && fileExists(path) {
+				return path
+			}
+		}
+	}
 	return ""
+}
+
+func isRunnableFile(info os.FileInfo) bool {
+	if info == nil || info.IsDir() {
+		return false
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0111 == 0 {
+		return false
+	}
+	return true
 }
 
 func fileExists(path string) bool {
 	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
+	return err == nil && isRunnableFile(info)
 }
 
 // Available reports whether the sidecar, an account store and a supported
@@ -88,10 +133,10 @@ func (s *Searcher) Available() bool {
 // UnavailableReason explains why the sidecar cannot search, or returns "".
 func (s *Searcher) UnavailableReason() string {
 	if s == nil || s.Exe == "" || !fileExists(s.Exe) {
-		return "微信搜索不可用：本机未安装 wx-search.exe，该来源不存在"
+		return "微信搜索不可用：本机未安装 " + primaryBinaryName() + "，该来源不存在"
 	}
 	if strings.TrimSpace(s.ServiceURL) != "" {
-		provider, err := serviceAccountProvider(s.ServiceURL)
+		provider, err := serviceAccountProvider(s.ServiceURL, s.ServiceAdminKey)
 		if err != nil {
 			return "微信搜索不可用：账号服务不可用，请先启动授权服务并扫码登录"
 		}
@@ -119,9 +164,16 @@ func (s *Searcher) UnavailableReason() string {
 
 // serviceAccountProvider asks wx-dump for the selected account's channel
 // instead of reading account.json from disk.
-func serviceAccountProvider(baseURL string) (string, error) {
+func serviceAccountProvider(baseURL, adminKey string) (string, error) {
 	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil}}
-	resp, err := client.Get(strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/api/ilink/status")
+	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(strings.TrimSpace(baseURL), "/")+"/api/ilink/status", nil)
+	if err != nil {
+		return "", err
+	}
+	if key := strings.TrimSpace(adminKey); key != "" {
+		req.Header.Set("x-admin-key", key)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}

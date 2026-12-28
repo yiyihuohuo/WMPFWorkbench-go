@@ -1,0 +1,2 @@
+#counter { display: block; font-size: 32rpx; margin-bottom: 36rpx; }
+#detail { margin-top: 20rpx; background: #e0efe9; color: #075e4c; }

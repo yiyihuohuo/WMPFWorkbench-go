@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	_ "modernc.org/sqlite"
 	"os"
 	"path/filepath"
 )

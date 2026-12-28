@@ -64,3 +64,25 @@ func TestLocalPackageDiscoveryIgnoresDirectoriesAndOtherExtensions(t *testing.T)
 		t.Fatal("invalid appid accepted")
 	}
 }
+
+func TestRecordedNameSurvivesLocalIndexRefresh(t *testing.T) {
+	p, err := app.Resolve(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := NewLocal(p)
+	ctx := context.Background()
+	if _, err := l.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	id := "wx0123456789abcdef"
+	if err := l.RecordName(ctx, id, "工作台示例", "yyb_detail"); err != nil {
+		t.Fatal(err)
+	}
+	fixtureFile(t, filepath.Join(p.Profile, "users", "0123456789abcdef0123456789abcdef", "applet", "local", id, "info.txt"), "local")
+	l.MarkStale()
+	got, err := l.Get(ctx, id)
+	if err != nil || got == nil || got.Name == nil || *got.Name != "工作台示例" {
+		t.Fatalf("got %+v error %v", got, err)
+	}
+}

@@ -21,3 +21,4 @@ native/internal/bundle/bin/*.exe
 
 # local archives (never push)
 /_archive/
+/macos/node_modules/

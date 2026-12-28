@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,21 +49,34 @@ const appVersion = "1.1.6"
 // Repeated log lines are suppressed for this window after their timestamp is
 // removed; the 5s UI poller otherwise turns one failure into hundreds of rows.
 const logSignatureWindow = 30 * time.Second
+const logCapacity = 400
+
+type guiLogLine struct {
+	text, signature string
+	at              time.Time
+}
+
+// Keep MacDesktop independent of Backend: Wails reflects over its bound
+// types, which otherwise retains the shared core and its SQLite call paths.
+type desktopBase struct {
+	ctx           context.Context
+	mu            sync.Mutex
+	logs          []guiLogLine
+	logStart      int
+	logSignatures map[string]int // newest slot for each visible signature
+}
 
 type Backend struct {
-	ctx           context.Context
-	svc           *core.Service
-	cfgPath       string
-	mu            sync.Mutex
-	logs          []string
-	logSignatures map[string]time.Time
-	mcpError      string
-	mcpCancel     context.CancelFunc
-	mcpDone       chan struct{}
-	skipMCP       bool // tests set this to avoid launching a real listener
-	qrLastState   string
-	loginState    string // last account-state signature; avoids log spam every 5s
-	bundleError   string
+	desktopBase
+	svc         *core.Service
+	cfgPath     string
+	mcpError    string
+	mcpCancel   context.CancelFunc
+	mcpDone     chan struct{}
+	skipMCP     bool // tests set this to avoid launching a real listener
+	qrLastState string
+	loginState  string // last account-state signature; avoids log spam every 5s
+	bundleError string
 
 	devtoolsMu       sync.Mutex
 	devtoolsFrontend *exec.Cmd
@@ -218,33 +232,40 @@ func maskLog(text string) string {
 // logSignature removes a leading timestamp from a log line so the same error
 // reported by different pollers still maps to one rate-limit key.
 func logSignature(message string) string {
-	return logTimestampPrefix.ReplaceAllString(strings.TrimSpace(message), "")
+	message = strings.TrimSpace(message)
+	return strings.TrimPrefix(message, logTimestampPrefix.FindString(message))
 }
 
-func (b *Backend) logf(format string, args ...any) {
+func (b *desktopBase) logf(format string, args ...any) {
 	message := maskLog(fmt.Sprintf(format, args...))
-	signature := logSignature(message)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := time.Now()
-	if b.logSignatures == nil {
-		b.logSignatures = map[string]time.Time{}
-	}
-	if last, ok := b.logSignatures[signature]; ok && now.Sub(last) < logSignatureWindow {
+	prefix := now.Format("15:04:05   ")
+	text := prefix + message
+	// Keep the signature as a view of the displayed (already masked) line.
+	signature := logSignature(text[len(prefix):])
+	if last, ok := b.logSignatures[signature]; ok && now.Sub(b.logs[last].at) < logSignatureWindow {
 		return
 	}
-	b.logSignatures[signature] = now
-	if len(b.logSignatures) > 400 {
-		for key, at := range b.logSignatures {
-			if now.Sub(at) > logSignatureWindow {
-				delete(b.logSignatures, key)
-			}
+	if b.logSignatures == nil {
+		b.logSignatures = make(map[string]int)
+	}
+	// Evict the signature with its row. A burst of distinct messages must
+	// never turn the 30s deduplication window into an unbounded second log.
+	slot := len(b.logs)
+	if slot == logCapacity {
+		slot = b.logStart
+		b.logStart = (slot + 1) % logCapacity
+		previous := b.logs[slot].signature
+		if newest, ok := b.logSignatures[previous]; ok && newest == slot {
+			delete(b.logSignatures, previous)
 		}
+	} else {
+		b.logs = append(b.logs, guiLogLine{})
 	}
-	b.logs = append(b.logs, now.Format("15:04:05")+"   "+message)
-	if len(b.logs) > 400 {
-		b.logs = b.logs[len(b.logs)-400:]
-	}
+	b.logs[slot] = guiLogLine{text: text, signature: signature, at: now}
+	b.logSignatures[signature] = slot
 }
 
 // logErr records a failure with the full original error text and optional
@@ -687,6 +708,9 @@ func (b *Backend) LoginChannels() (any, error) {
 	}
 	items := make([]map[string]any, 0, len(channels))
 	for _, channel := range channels {
+		if guiLoginChannelHidden(channel.ID, channel.Name) {
+			continue
+		}
 		items = append(items, map[string]any{
 			"id": channel.ID, "name": channel.Name,
 			"available": channel.Available, "default": channel.Default,
@@ -986,12 +1010,12 @@ func (b *Backend) GlobalTools(enabled bool) (map[string]any, error) {
 
 // Icon returns the original project icon for the About page, so the UI does
 // not carry a hand-drawn placeholder.
-func (b *Backend) Icon() string {
+func (b *desktopBase) Icon() string {
 	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(iconData)
 }
 
 // OpenURL opens an external documentation link in the system browser.
-func (b *Backend) OpenURL(target string) {
+func (b *desktopBase) OpenURL(target string) {
 	if strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "http://") {
 		runtime.BrowserOpenURL(b.ctx, target)
 	}
@@ -1339,18 +1363,21 @@ func (b *Backend) CopyMCPConfig(kind string) error {
 	return nil
 }
 
-func (b *Backend) Logs() []string {
+func (b *desktopBase) Logs() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	out := make([]string, len(b.logs))
-	copy(out, b.logs)
+	for i := range out {
+		out[i] = b.logs[(b.logStart+i)%len(b.logs)].text
+	}
 	return out
 }
 
-func (b *Backend) ClearLogs() []string {
+func (b *desktopBase) ClearLogs() []string {
 	b.mu.Lock()
 	b.logs = nil
-	b.logSignatures = map[string]time.Time{}
+	b.logStart = 0
+	b.logSignatures = nil
 	b.mu.Unlock()
 	return []string{}
 }
@@ -1377,11 +1404,20 @@ func main() {
 			mode = "http"
 		}
 	}
-	if mode != "" {
-		chosen := *mcpPort
-		if chosen == 0 {
-			chosen = *port
+	chosen := *mcpPort
+	if chosen == 0 {
+		chosen = *port
+	}
+	// Darwin owns both the GUI and MCP. The compile-time condition lets
+	// the linker discard the other platforms' fallback entry points.
+	if handled, err := platformDesktop(*root, mode, *selfCheck, chosen, *cfgPath); goruntime.GOOS == "darwin" || handled {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
 		}
+		return
+	}
+	if mode != "" {
 		if err := runMCP(*root, mode, chosen, *cfgPath); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -1449,4 +1485,16 @@ func main() {
 	if err != nil {
 		os.Exit(1)
 	}
+}
+
+func guiProviderHidden(id string) bool {
+	switch strings.ToLower(strings.ReplaceAll(strings.TrimSpace(id), "_", "")) {
+	case "qqbrowser", "gameassist":
+		return true
+	}
+	return false
+}
+func guiLoginChannelHidden(id, name string) bool {
+	n := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(name), " ", ""))
+	return guiProviderHidden(id) || n == "qq浏览器" || n == "手游助手"
 }

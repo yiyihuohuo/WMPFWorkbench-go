@@ -21,8 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
+	"wmpfworkbench/internal/process"
 )
 
 var (
@@ -37,9 +37,9 @@ const (
 	healthPath        = "/api/health"
 	capabilitiesPath  = "/api/capabilities"
 	statusPath        = "/api/ilink/status"
-	launchContextPath  = "/api/ilink/account/launch-context"
-	launchLeasePath    = "/api/ilink/account/launch-lease"
-	launchLeaseRedeem  = "/api/ilink/account/launch-lease/redeem"
+	launchContextPath = "/api/ilink/account/launch-context"
+	launchLeasePath   = "/api/ilink/account/launch-lease"
+	launchLeaseRedeem = "/api/ilink/account/launch-lease/redeem"
 	keepAlivePath     = "/api/ilink/account/keepalive"
 	loginQRPath       = "/api/ilink/login/qr"
 	loginCheck        = "/api/ilink/login/check"
@@ -109,6 +109,14 @@ type Envelope struct {
 		Hint    string `json:"hint"`
 	} `json:"error"`
 }
+
+// APIError preserves the service's error category for callers that must not
+// display the raw message. Message may include private upstream diagnostics.
+type APIError struct {
+	Code, Message string
+}
+
+func (e *APIError) Error() string { return e.Code + ": " + e.Message }
 
 // Capabilities describes the account service contract exposed by wx-dump.
 type Capabilities struct {
@@ -343,11 +351,14 @@ type DownloadResult struct {
 	OutDir      string `json:"outDir"`
 	UnpackedDir string `json:"unpackedDir"`
 	Packages    []struct {
-		Module string `json:"module"`
-		Type   int    `json:"type"`
-		Size   int64  `json:"size"`
-		Path   string `json:"path"`
-		Error  string `json:"error"`
+		Module      string `json:"module"`
+		Type        int    `json:"type"`
+		Size        int64  `json:"size"`
+		Path        string `json:"path"`
+		SavedPath   string `json:"saved_path,omitempty"`
+		PackageType int    `json:"package_type,omitempty"`
+		Skipped     bool   `json:"skipped,omitempty"`
+		Error       string `json:"error"`
 	} `json:"packages"`
 }
 
@@ -631,7 +642,7 @@ func (c *Client) startLocked(ctx context.Context) error {
 	cmd := startCommand(context.Background(), c.opts.ExePath, args...)
 	cmd.Env = withEnv(os.Environ(), "WXAPKG_REMOTE_HOME", c.opts.RemoteHome)
 	// Detached from GUI console on Windows: CREATE_NO_WINDOW (0x08000000).
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
+	process.Hide(cmd)
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -729,7 +740,7 @@ func (c *Client) doTimeout(ctx context.Context, method, path string, in, out any
 	}
 	if !env.OK {
 		if env.Error != nil {
-			return fmt.Errorf("%s: %s", env.Error.Code, env.Error.Message)
+			return &APIError{Code: env.Error.Code, Message: env.Error.Message}
 		}
 		return fmt.Errorf("wxapkg-dump 返回失败 (HTTP %d)", resp.StatusCode)
 	}
@@ -862,6 +873,16 @@ func (c *Client) Download(ctx context.Context, o DownloadOptions) (DownloadResul
 	// NOTE: must use doTimeout (client-level), not just ctx — the default
 	// 15s http.Client.Timeout fires first and surfaces as "awaiting headers".
 	err := c.doTimeout(ctx, http.MethodPost, downloadPath, o, &d, 10*time.Minute)
+	// The Rust sidecar serializes PackageFile using snake_case.
+	for i := range d.Packages {
+		p := &d.Packages[i]
+		if p.Path == "" {
+			p.Path = p.SavedPath
+		}
+		if p.Type == 0 {
+			p.Type = p.PackageType
+		}
+	}
 	return d, err
 }
 

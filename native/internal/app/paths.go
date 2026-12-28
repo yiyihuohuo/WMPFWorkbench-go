@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 )
 
@@ -36,6 +37,13 @@ func Resolve(root string) (Paths, error) {
 		root = os.Getenv("WMPF_HOME")
 		explicitRoot = root != ""
 	}
+	if root == "" && runtime.GOOS == "darwin" {
+		base, err := os.UserConfigDir()
+		if err != nil {
+			return Paths{}, err
+		}
+		root = filepath.Join(base, "WMPFWorkbench")
+	}
 	if root == "" {
 		exe, err := os.Executable()
 		if err != nil {
@@ -47,7 +55,11 @@ func Resolve(root string) (Paths, error) {
 	if err != nil {
 		return Paths{}, err
 	}
-	return resolvePaths(root, explicitRoot)
+	p, err := resolvePaths(root, explicitRoot)
+	if err == nil && runtime.GOOS == "darwin" && os.Getenv("WMPF_RUNTIME_DIR") == "" {
+		p.Runtime = "/Applications/WeChat.app/Contents/MacOS"
+	}
+	return p, err
 }
 
 func resolvePaths(root string, explicitRoot bool) (Paths, error) {

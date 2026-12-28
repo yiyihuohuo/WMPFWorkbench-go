@@ -42,6 +42,7 @@ type Index struct {
 type Local struct {
 	Paths app.Paths
 	mu    sync.Mutex
+	stale bool
 }
 
 func NewLocal(p app.Paths) *Local { return &Local{Paths: p} }
@@ -175,7 +176,15 @@ func (s *Local) rebuild(ctx context.Context) (Index, error) {
 			}
 		}
 	}
+	names, err := s.loadNames()
+	if err != nil {
+		return idx, err
+	}
 	for id, a := range apps {
+		if entry, ok := names[id]; ok {
+			a.Name = &entry.Name
+			a.NameSource = entry.Source
+		}
 		pk, err := app.ListPackages(ctx, s.Paths, id)
 		if err != nil {
 			return idx, err
@@ -220,11 +229,15 @@ func (s *Local) rebuild(ctx context.Context) (Index, error) {
 		return idx, err
 	}
 	err = app.WriteJSON(s.JSONPath(), idx)
+	s.stale = err != nil
 	return idx, err
 }
 func (s *Local) Load(ctx context.Context) (Index, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.stale {
+		return s.rebuild(ctx)
+	}
 	raw, err := os.ReadFile(s.JSONPath())
 	if errors.Is(err, os.ErrNotExist) {
 		return s.rebuild(ctx)
@@ -285,3 +298,47 @@ func (s *Local) Stats(ctx context.Context) (map[string]any, error) {
 	}
 	return map[string]any{"app_count": idx.AppCount, "named": named, "with_packages": pk, "sources": idx.Runtime["user_applet_dirs"], "generated_at": idx.GeneratedAt}, nil
 }
+
+// Remember display names separately so a rebuild can still drop absent apps.
+type recordedName struct{ Name, Source string }
+
+func (s *Local) loadNames() (map[string]recordedName, error) {
+	names := map[string]recordedName{}
+	raw, err := os.ReadFile(filepath.Join(s.Paths.Out, "catalog_names.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return names, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err = json.Unmarshal(raw, &names); err != nil || names == nil {
+		return nil, errors.New("本地名称索引损坏")
+	}
+	return names, nil
+}
+func (s *Local) RecordName(ctx context.Context, id, name, source string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	name = strings.TrimSpace(name)
+	if !app.AppID.MatchString(id) || name == "" {
+		return errors.New("无效的小程序名称或 AppID")
+	}
+	names, err := s.loadNames()
+	if err != nil {
+		return err
+	}
+	entry := recordedName{name, source}
+	if names[id] == entry {
+		return nil
+	}
+	names[id] = entry
+	if err := app.WriteJSON(filepath.Join(s.Paths.Out, "catalog_names.json"), names); err != nil {
+		return err
+	}
+	s.stale = true
+	return nil
+}
+func (s *Local) MarkStale() { s.mu.Lock(); defer s.mu.Unlock(); s.stale = true }

@@ -1,0 +1,15 @@
+{
+  "pages": ["pages/index/index", "pages/detail/detail", "pages/stats/stats"],
+  "tabBar": {
+    "selectedColor": "#087862",
+    "list": [
+      {"pagePath": "pages/index/index", "text": "计数"},
+      {"pagePath": "pages/stats/stats", "text": "统计"}
+    ]
+  },
+  "window": {
+    "navigationBarTitleText": "启动验证",
+    "navigationBarBackgroundColor": "#f4f6f8",
+    "navigationBarTextStyle": "black"
+  }
+}

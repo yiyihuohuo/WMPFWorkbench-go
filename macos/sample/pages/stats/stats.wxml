@@ -1,0 +1,5 @@
+<view class="panel">
+  <text class="marker">MAC-SMOKE-03</text>
+  <text class="title">本次预览</text>
+  <counter-summary count="{{count}}" visits="{{visits}}" shown="{{shown}}" bind:back="showCounter"/>
+</view>

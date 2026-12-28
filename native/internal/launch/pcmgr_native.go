@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"wmpfworkbench/internal/account"
 	"wmpfworkbench/internal/app"
@@ -265,29 +266,67 @@ func pcmgrCallNative(ctx context.Context, c *Client, cmd uint16, guid, request [
 	return data, nil
 }
 
+var pcmgrRetryBackoff = 200 * time.Millisecond
+
 func pcmgrPost(ctx context.Context, c *Client, packet []byte) ([]byte, error) {
 	hc := c.HTTP
 	if hc == nil {
 		hc = newLaunchHTTPClient()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, pcmgrEndpoint(c), bytes.NewReader(packet))
+	endpoint := pcmgrEndpoint(c)
+	const maxAttempts = 3
+	backoff := pcmgrRetryBackoff
+	var lastErr error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		raw, retryable, err := pcmgrPostOnce(ctx, hc, endpoint, packet)
+		if err == nil {
+			return raw, nil
+		}
+		lastErr = err
+		if !retryable || attempt == maxAttempts || ctx.Err() != nil {
+			return nil, lastErr
+		}
+		hc.CloseIdleConnections()
+		if backoff > 0 {
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, lastErr
+			case <-timer.C:
+			}
+			backoff *= 2
+		}
+	}
+	return nil, lastErr
+}
+
+func pcmgrPostOnce(ctx context.Context, hc *http.Client, endpoint string, packet []byte) ([]byte, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(packet))
 	if err != nil {
-		return nil, errors.New("电脑管家请求地址无效")
+		return nil, false, errors.New("电脑管家请求地址无效")
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, errors.New("电脑管家网络请求失败")
+		return nil, ctx.Err() == nil, errors.New("电脑管家网络请求失败")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("电脑管家服务 HTTP %d", resp.StatusCode)
+		retryable := resp.StatusCode == http.StatusTooManyRequests ||
+			resp.StatusCode == http.StatusBadGateway ||
+			resp.StatusCode == http.StatusServiceUnavailable ||
+			resp.StatusCode == http.StatusGatewayTimeout
+		return nil, retryable, fmt.Errorf("电脑管家服务 HTTP %d", resp.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_001))
-	if err != nil || len(raw) > 2_000_000 {
-		return nil, errors.New("电脑管家响应读取失败")
+	if err != nil {
+		return nil, ctx.Err() == nil, errors.New("电脑管家响应读取失败")
 	}
-	return raw, nil
+	if len(raw) > 2_000_000 {
+		return nil, false, errors.New("电脑管家响应读取失败")
+	}
+	return raw, false, nil
 }
 
 func pcmgrPutBlob(out []byte, tag byte, value []byte) []byte {

@@ -125,3 +125,12 @@ close_runtime {"session_id":"启动返回的会话ID"}
 读取对象日志时不会自动展开 objectId；用 `Runtime.callFunctionOn` 等命令按需取值。网络事件用 requestId 关联，收到 ExtraInfo 不等于完整请求或响应正文；正文仍需要对应 CDP 命令并验证运行时是否支持。`cdp_send` 继续只返回命令结果，异步事件通过 `cdp_events` 读取。
 
 更新后需重启相应 MCP 服务进程并刷新 tools/list；stdio 与 GUI 管理的 HTTP 服务分别加载自己的代码。无需为事件读取启动官方程序。
+
+## macOS 原生工作台 MCP 工具集（25 项）
+
+macOS 通用包（`WMPFWorkbench.app`）内置独立 MCP 服务（`-mcp stdio` / `-mcp http`），当前开放 25 项工具：
+
+- **搜索与项目**：`search_mini_programs`（支持 `source=offline/local`、`yyb/online` 与可选 `wechat`，10 分钟磁盘缓存跨进程共享）、`get_app_detail`
+- **预览生命周期**：`login_status`、`runtime_status`（含热宿主、线上任务与账号服务非敏感概况）、`launch`、`close_runtime`、`set_window_visibility`、`preview_start`、`preview_status`、`preview_stop`
+- **导航与自动化**：`route.list`、`route.navigate`、`applet.recon`、`applet.inspect`、`applet.screenshot`（原生无侵入 PNG 窗口截图）、`applet.act`、`applet.batch`、`applet.trace`、`console.list`、`wxapi.list`
+- **受控解包与静态审计**：`unpack_wxapkg`（仅限受控拉包目录 `release-*/original_wxapkg/<appid>/wxapkg`、`downloads/<appid>` 或已共享项目目录，支持分包合并、`app-service.js` 拆模块与格式化，返回只读 `project_id`）、`extract_api_surface`、`scan.rules`、`scan.run`、`scan.report`

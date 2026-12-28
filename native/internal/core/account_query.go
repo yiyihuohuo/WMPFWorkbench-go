@@ -8,7 +8,7 @@ func (s *Service) queryAccountStatus(ctx context.Context) (any, error) {
 	var out map[string]any
 	result, err := s.dumpAccountForStatus(ctx)
 	if err != nil {
-		out = s.loginStatusShell(err)
+		out = s.loginStatusShell("", err)
 		out["login_service"] = map[string]any{"running": false, "healthy": false}
 	} else {
 		out = result.(map[string]any)
